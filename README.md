@@ -12,6 +12,7 @@ The [live rules](exam_rules.txt) are read on each check. See the [verification l
 - [Phased delivery plan](PLAN.md) starts with Android setup and covers M1 through M4. [Word](output/docx/Redbox-Phased-Plan.docx) and [PDF](output/pdf/Redbox-Phased-Plan.pdf) versions are available.
 - [One-page product brief](output/pdf/Redbox-Product-Brief.pdf) summarizes the proposal for a prospective college.
 - [Founder decisions](founder%20decision.md) distinguish agreed scope from open pilot questions. [Verification](VERIFICATION.md) records completed tests.
+- [Repository instructions](AGENTS.md) cover development, privacy, testing and PR review. The [documentation map](docs/README.md) points to current work, limitations and open decisions.
 
 ## What works now
 
