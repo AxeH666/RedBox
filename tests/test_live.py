@@ -1,0 +1,234 @@
+import json
+import threading
+from unittest.mock import Mock
+
+import cv2
+import numpy as np
+import pytest
+
+import live
+from live import LiveReview, analyze, parse
+from motion import HeadAngle, LipCycles, camera_moved, square
+from vision import ROOT
+
+
+def test_live_response():
+    assert parse(" CLEAR\n") == ("CLEAR", [])
+    assert parse("UNCLEAR")[0] == "UNCLEAR"
+    status, marks = parse(
+        "SHOW|[80,200,320,700]|Sheet held sideways.\nMOUTH|[500,230,615,363]|Lip movement."
+    )
+    assert status == "REVIEW" and [m.kind for m in marks] == ["show", "mouth"]
+    assert marks[0].box == (0.08, 0.2, 0.32, 0.7)
+    for invalid in (
+        "FLAG",
+        "DEVICE|[900,200,140,500]|Reversed",
+        "DEVICE|[0,0,1000,1000]|Full frame",
+        "EAR|[0,-1,40,45]|Invalid",
+        "MOUTH|[2,2,9,9]|Tiny",
+        "DEVICE|DESK|Phone",
+        "PEEK|LEFT|",
+        "CLEAR|LEFT|yes",
+        "SHOW|CENTER|a\nb",
+    ):
+        with pytest.raises(ValueError):
+            parse(invalid)
+
+
+def test_live_request(monkeypatch):
+    server = Mock()
+    monkeypatch.setattr(live, "HTTPConnection", server)
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    monkeypatch.setenv("REDBOX_VLM_KEY", "private")
+    image = (ROOT / "demo/quiet.png").read_bytes()
+    reply = server.return_value.getresponse.return_value
+    reply.status = 200
+    reply.read.return_value = (
+        b'{"choices":[{"message":{"content":"CLEAR"},"finish_reason":"stop"}]}'
+    )
+    assert analyze("Qwen", [(i, image) for i in range(3)])[0] == "CLEAR"
+    server.assert_called_once_with("127.0.0.1", 8000, timeout=15)
+    _, path, body, headers = server.return_value.request.call_args.args
+    assert (
+        path == "/v1/chat/completions" and headers["Authorization"] == "Bearer private"
+    )
+    assert "unused" not in body
+    items = json.loads(body)["messages"][0]["content"]
+    assert all(f"{i:.2f}s" in x["text"] for i, x in enumerate(items[1::2]))
+    assert all(
+        x["image_url"]["url"].startswith("data:image/jpeg;base64,") for x in items[2::2]
+    )
+    reply.status = 307
+    with pytest.raises(ValueError):
+        analyze("Qwen", [(i, image) for i in range(3)])
+    assert server.return_value.close.call_count == 2
+
+
+def test_busy_model_uses_latest_window_and_groups_repeats(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def review(model, samples):
+        calls.append([s[0] for s in samples])
+        started.set()
+        assert release.wait(3)
+        return parse("PEEK|[70,90,220,480]|Leaning over a neighboring sheet.")
+
+    monkeypatch.setattr(live, "analyze", review)
+    alert = Mock()
+    monkeypatch.setattr(live, "decode", lambda _: np.zeros((50, 100, 3), np.uint8))
+    worker = LiveReview(threading.RLock(), threading.Event(), "test", alert)
+    for i in range(3):
+        worker.sample(i, b"x")
+    assert started.wait(2)
+    for i in range(3, 11):
+        worker.sample(i, b"x")
+    worker.finish()
+    release.set()
+    worker.worker.join(3)
+    assert not worker.worker.is_alive()
+    assert calls == [[0, 1, 2], [5, 7, 10]]
+    assert worker.info["checks"] == 2
+    alert.assert_called_once()
+
+
+def test_stop_discards_pending_result(monkeypatch):
+    stop = threading.Event()
+    started = threading.Event()
+
+    def review(model, samples):
+        started.set()
+        assert stop.wait(2)
+        return parse("DEVICE|[320,240,450,530]|Phone visible.")
+
+    monkeypatch.setattr(live, "analyze", review)
+    alert = Mock()
+    monkeypatch.setattr(live, "decode", lambda _: np.zeros((50, 100, 3), np.uint8))
+    worker = LiveReview(threading.RLock(), stop, "test", alert)
+    for i in range(3):
+        worker.sample(i, b"x")
+    assert started.wait(2)
+    stop.set()
+    worker.finish()
+    worker.worker.join(2)
+    assert not worker.worker.is_alive() and not worker.frames
+    alert.assert_not_called()
+
+
+def test_solo_mouth_repetition_and_gap():
+    samples = [0.015, 0.04, 0.15, 0.11, 0.026]
+    lips = LipCycles()
+    assert not any(lips.update(i / 15, g) for i, g in enumerate(samples))
+    assert not any(lips.update(2 + i / 15, g) for i, g in enumerate(samples * 2))
+    assert any(lips.update(2 + (10 + i) / 15, g) for i, g in enumerate(samples))
+    lips = LipCycles()
+    assert not any(
+        lips.update(i / 20, g) for i, g in enumerate([0.02, 0.025, 0.05, 0.035] * 20)
+    )
+
+
+def test_side_view_requires_change_and_persistence():
+    angle = HeadAngle()
+    assert all(angle.update(i / 5, 48) is None for i in range(18))
+    assert angle.base == pytest.approx(48)
+    assert all(angle.update(i / 5, 12) is None for i in range(18, 22))
+    assert angle.update(4.4, 48) is None
+    assert any(angle.update(i / 5, 12) is not None for i in range(23, 29))
+    assert angle.update(8, 5) is None and angle.base is None
+
+
+def test_camera_pan_and_square_boxes():
+    img = np.random.default_rng(32).integers(0, 256, (162, 288), dtype=np.uint8)
+    assert not camera_moved(img, img)
+    face_motion = img.copy()
+    face_motion[45:100, 80:175] = img[50:105, 90:185]
+    assert not camera_moved(img, face_motion)
+    moved = cv2.warpAffine(img, np.float32([[1, 0, 6], [0, 1, 3]]), (288, 162))
+    assert camera_moved(img, moved)
+    for shape in [(720, 1280), (1280, 720)]:
+        x, y, r, b = square((0, 0.83, 0.12, 1), shape)
+        assert 0 <= x < r <= 1 and 0 <= y < b <= 1
+        assert abs((r - x) * shape[1] - (b - y) * shape[0]) < 0.1
+
+
+def test_dense_sampling_keeps_chronological_endpoints():
+    samples = live.select_window([(t, b"") for t in range(120)])
+    assert len(samples) == 33 and samples[0][0] == 0 and samples[-1][0] == 119
+    assert samples == sorted(samples)
+
+
+def test_still_images_never_prove_repeated_motion():
+    _, marks = parse(
+        "SIGNAL|[110,210,320,510]|Hand signals.\nMOUTH|[450,220,580,410]|Mouth moves.\nDEVICE|[10,120,90,300]|Phone."
+    )
+    a = np.zeros((144, 256), np.uint8)
+    b = a.copy()
+    b[32:68, 35:73] = 120
+    assert [m.kind for m in live.supported(marks, [a, a, b, b, b])] == ["device"]
+    assert [m.kind for m in live.supported(marks, [a, b, a, b, a])] == [
+        "signal",
+        "device",
+    ]
+
+
+def test_same_phone_moves_between_desk_and_hand():
+    alert = Mock()
+    stop = threading.Event()
+    worker = LiveReview(threading.RLock(), stop, "test", alert)
+    try:
+        for t, x, y in [(2, 0.50, 0.15), (3, 0.54, 0.56), (4, 0.84, 0.67)]:
+            evidence = [(t - 2, b"x"), (t - 1, b"x"), (t, b"x")]
+            worker.emit(
+                live.Mark("device", (x, y, x + 0.1, y + 0.16), "Phone visible.", t),
+                evidence,
+                1.0,
+                33,
+            )
+        assert alert.call_count == 2
+    finally:
+        stop.set()
+        worker.finish()
+        worker.worker.join(1)
+
+
+def test_mouth_box_from_landmark_sequence():
+    # Exercise face association, aperture extraction and real-time alert location.
+    from motion import Motion
+
+    detector = Mock()
+    detector.faces.return_value = [((120, 90, 240, 210), 31)]
+    img = np.zeros((360, 640, 3), np.uint8)
+    tracker = Motion(detector)
+    marks = []
+    for i, gap in enumerate([0.01, 0.01, 0.03, 0.09, 0.09, 0.05, 0.01, 0.01] * 3):
+        xyz = np.zeros((468, 3), np.float32)
+        xyz[61, 0], xyz[291, 0] = 65, 125
+        xyz[[87, 14, 317], 1] = gap * 60
+        detector.mesh.return_value = (xyz, np.array([5.0]))
+        current, moved = tracker.update(i / 25, img)
+        assert not moved
+        marks.extend(current)
+    assert marks and {m.kind for m in marks} == {"mouth"}
+    x, y, r, b = marks[0].box
+    assert x < 120 / 640 and r > 240 / 640
+    assert abs((r - x) * 640 - (b - y) * 360) < 0.1
+
+
+def test_head_track_survives_multiple_detections_at_camera_scale():
+    from motion import Motion
+    from vision import overlap
+
+    assert overlap((0.21, 0.2, 0.37, 0.4), (0.21, 0.2, 0.37, 0.4)) == pytest.approx(1)
+    assert overlap((0, 0, 0, 0), (0, 0, 0, 0)) == 0
+    detector = Mock()
+    img = np.zeros((360, 640, 3), np.uint8)
+    tracker = Motion(detector)
+    for i in range(27):
+        detector.faces.return_value = [
+            ((140 + i % 3, 50, 172 + i % 3, 82), 52 if i < 13 else 14)
+        ]
+        marks, _ = tracker.update(i / 5, img)
+        if i < 22:
+            assert not marks
+    assert len(tracker.faces) == 1 and marks[0].kind == "look"

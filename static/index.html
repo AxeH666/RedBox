@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Redbox · Exam monitor</title>
+    <link rel="icon" href="/static/mark.svg" />
+    <link rel="stylesheet" href="/static/style.css" />
+    <script defer src="/static/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap row">
+        <a class="brand row" href="#monitor"
+          ><img src="/static/mark.svg" alt="" />Redbox</a
+        >
+        <nav class="row">
+          <a href="#monitor" class="row" id="monLink"
+            ><i data-i="video"></i>Monitor</a
+          >
+          <a href="#log" class="row" id="logLink"
+            ><i data-i="history"></i>Event log</a
+          >
+        </nav>
+        <div class="row tools">
+          <span class="row" id="health"><b class="dot"></b> Local vision</span
+          ><button
+            id="settings"
+            title="Settings"
+            aria-label="Settings"
+            class="icon"
+          >
+            <i data-i="settings-2"></i>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div id="offline" hidden role="alert">
+        Connection lost. Check that the local Redbox server is running.
+      </div>
+      <section id="monitor">
+        <div class="heading row">
+          <div class="row">
+            <h1>Exam monitor</h1>
+            <span class="tag" id="mode">Demo mode</span>
+          </div>
+          <div class="row">
+            <button id="replay"><i data-i="rotate-ccw"></i>Replay demo</button>
+            <button id="stop" hidden><i data-i="square"></i>Stop</button>
+            <button id="connect" class="primary">
+              <i data-i="plus"></i>Connect source
+            </button>
+          </div>
+        </div>
+        <div class="panels">
+          <section class="card feed">
+            <div class="row bar">
+              <h2 class="row">
+                <i data-i="video"></i><span id="room">Exam Hall A</span>
+              </h2>
+              <div class="row">
+                <button
+                  class="icon"
+                  id="boxes"
+                  title="Hide overlays"
+                  aria-label="Hide overlays"
+                >
+                  <i data-i="scan"></i>
+                </button>
+                <button
+                  class="icon"
+                  title="Full screen"
+                  aria-label="Full screen"
+                  id="full"
+                >
+                  <i data-i="expand"></i>
+                </button>
+              </div>
+            </div>
+            <div id="screen">
+              <div id="imageWrap">
+                <img id="image" alt="Exam room feed" hidden />
+                <div id="annotations"></div>
+              </div>
+              <div id="placeholder">Loading local vision…</div>
+            </div>
+            <div class="row details">
+              <span class="row" id="playState"></span
+              ><span class="row"
+                ><i data-i="scan-face"></i><span id="faces">—</span></span
+              ><span class="row" id="resolution"></span
+              ><span class="row mono"
+                ><i data-i="clock-3"></i><span id="clock">00:00:00</span></span
+              >
+            </div>
+          </section>
+          <aside class="card queue">
+            <div class="row bar">
+              <h2 class="row">
+                Review queue <span class="badge" id="count">0</span>
+              </h2>
+              <button
+                class="icon"
+                id="sound"
+                aria-label="Enable sound"
+                title="Enable sound"
+              >
+                <i data-i="volume-x"></i>
+              </button>
+            </div>
+            <div class="row tabs">
+              <button class="selected" id="openTab">Pending</button
+              ><button id="doneTab">Reviewed</button>
+            </div>
+            <div class="scroll" id="items" aria-live="polite"></div>
+            <footer class="row">
+              <i data-i="shield-check"></i
+              ><span>Alerts are visual cues. A human reviews each one.</span>
+            </footer>
+          </aside>
+        </div>
+        <div class="visionStats" id="visionStats" hidden>
+          <div>Feed <strong id="rate">—</strong></div>
+          <div>Motion <strong id="motionRate">—</strong></div>
+          <div>Last Qwen check <strong id="batch">—</strong></div>
+          <div>Camera <strong id="cameraState">—</strong></div>
+          <div title="Keep your mouth clearly in frame. Silent footage cannot confirm speech.">Lip tracking <strong id="lipState">—</strong></div>
+          <div id="trackingIssue" hidden role="alert">Some local tracking is unavailable</div>
+        </div>
+        <section class="card history">
+          <div class="row bar">
+            <h2 class="row"><i data-i="activity"></i>Session timeline</h2>
+            <div class="row legend" id="legend"></div>
+          </div>
+          <div id="timeline"></div>
+        </section>
+        <div id="caption" class="caption"></div>
+      </section>
+      <section id="log" hidden>
+        <div class="heading row">
+          <h1>Event log</h1>
+          <button id="export"><i data-i="download"></i>Export JSON</button>
+        </div>
+        <section class="card logcard">
+          <div class="bar row">
+            <h2>All sessions</h2>
+            <select aria-label="Filter events" id="filter">
+              <option value="">All events</option>
+              <option value="open">Pending</option>
+              <option value="flagged">For follow-up</option>
+              <option value="dismissed">Dismissed</option>
+            </select>
+          </div>
+          <div id="records"></div>
+        </section>
+        <div class="caption">
+          The latest 100 events are held in memory. Export before restarting.
+          Exports exclude images.
+        </div>
+      </section>
+    </main>
+    <dialog id="modal"><div id="body"></div></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

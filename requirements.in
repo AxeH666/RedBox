@@ -1,0 +1,6 @@
+fastapi==0.168.3
+numpy==2.5.5
+openai==3.74.1
+opencv-python-headless==5.1.0.95
+openvino==2026.5.1
+uvicorn==0.58.0
