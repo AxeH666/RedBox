@@ -34,6 +34,7 @@ CATEGORIES = {
 
 # Constrain ambiguous model cues to complete observations in the prompt.
 # A category prefix alone could turn "EARPIECE hand on ear" into an alert.
+BASIC_CALCULATOR = "calculator numeric keypad and display"
 DEVICE_OBSERVATIONS = {
     "watch illuminated screen on wrist",
     "earpiece visible earbud stem",
@@ -41,6 +42,7 @@ DEVICE_OBSERVATIONS = {
     "glasses camera lens on frame",
     "tablet large touchscreen in use",
     "calculator graph on display",
+    BASIC_CALCULATOR,
 }
 
 
@@ -126,7 +128,8 @@ def supported(marks, views):
 
 def analyze(model, samples):
     n = math.isqrt((len(samples) - 1) // 2)
-    content = [{"type": "text", "text": RULES.read_text(encoding="utf-8")}]
+    rules = RULES.read_text(encoding="utf-8")
+    content = [{"type": "text", "text": rules}]
     views = []
     for i in (0, n * n):
         chunk = samples[i : i + n * n]
@@ -195,6 +198,14 @@ def analyze(model, samples):
         if choice["finish_reason"] != "stop":
             raise ValueError("Incomplete model response")
         status, marks = parse(choice["message"]["content"])
+        # Enforce the same rule sent with these frames, even if edited in flight.
+        if "Basic calculators are prohibited." not in rules.splitlines():
+            marks = [
+                mark
+                for mark in marks
+                if mark.kind != "device"
+                or mark.detail.lower().rstrip(".") != BASIC_CALCULATOR
+            ]
         return status, supported(marks, views)
     finally:
         conn.close()

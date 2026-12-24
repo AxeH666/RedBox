@@ -15,6 +15,10 @@ Compared with `171944f` on Ubuntu 24.04.5 and Python 3.12.3, the revised local t
 
 The additional checks cover misleading model labels for ear and phone gestures, timestamps for moving phone boxes, a lip marker following a moving face, and separate review items for a watch and a phone. These are controlled regressions. The revised list of accepted device and signal descriptions has not been measured with a fresh live model session.
 
+At `4c8375a`, the local workers also ran on four selected excerpts from the same recording at 25 fps on logical CPUs 8–19. Each excerpt started with fresh trackers. Remote review was replaced by an unclear result. The 325-frame phone excerpt produced one device event with three frame-matched boxes. The 325-frame and 275-frame mouth trials each produced one mouth event. The 250-frame chin-touch excerpt produced no overlays or events. These excerpts overlap the development sample above.
+
+The next review found that the required calculator comparison could no longer describe a basic calculator. The correction uses the rule in the same prompt sent for inference. A test double returned the same keypad observation for five requests. Two allowed requests were ignored, the second of two prohibited requests qualified for review, and changing back to allowed suppressed it. With this correction, 30 tests passed in 40.82 seconds and the Chromium walkthrough passed in 67.02 seconds on the same logical CPUs. The physical calculator and real-model comparison remains untested.
+
 The [component record](IMPLEMENTATION_PLAN.md) points to the source and review. Treat this as a regression check on development footage. See [L-06](LIMITATIONS.md#l-06) for remaining risks. No private recording, raw camera evidence or notes belong in this repository.
 
 ## Offline baseline checks

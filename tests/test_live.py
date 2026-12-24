@@ -415,3 +415,37 @@ def test_phone_evidence_follows_one_track_and_other_devices_stay_separate():
         stop.set()
         worker.finish()
         worker.worker.join(1)
+
+
+def test_basic_calculator_requires_prohibition_in_the_prompt(monkeypatch, tmp_path):
+    server = Mock()
+    monkeypatch.setattr(live, "HTTPConnection", server)
+    reply = server.return_value.getresponse.return_value
+    reply.status = 200
+    observation = "DEVICE|[100,200,220,420]|CALCULATOR numeric keypad and display."
+    reply.read.return_value = json.dumps(
+        {"choices": [{"message": {"content": observation}, "finish_reason": "stop"}]}
+    ).encode()
+    rules = live.RULES.read_text()
+    scratch = tmp_path / "exam_rules.txt"
+    monkeypatch.setattr(live, "RULES", scratch)
+    samples = [(i, (ROOT / "demo/quiet.png").read_bytes()) for i in range(3)]
+    stop = threading.Event()
+    worker = LiveReview(threading.RLock(), stop, "test", Mock())
+    try:
+        for stamp, policy in enumerate(
+            ["allowed", "allowed", "prohibited", "prohibited", "allowed"], 1
+        ):
+            text = rules.replace(
+                "Basic calculators are allowed.", f"Basic calculators are {policy}."
+            )
+            scratch.write_text(text)
+            _, marks = analyze("test", samples)
+            payload = json.loads(server.return_value.request.call_args.args[2])
+            assert payload["messages"][0]["content"][0]["text"] == text
+            assert bool(marks) == (policy == "prohibited")
+            assert bool(worker.confirmed(marks, stamp)) == (stamp == 4)
+    finally:
+        stop.set()
+        worker.finish()
+        worker.worker.join(1)

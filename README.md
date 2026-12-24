@@ -34,6 +34,8 @@ Open the [Qwen console](http://127.0.0.1:8767). If the camera is already live, t
 
 Use one console for the live demo. The model sees the full scene even when no local cue fires. The offline detector baseline remains available for comparison.
 
+For the calculator comparison, change the line `Basic calculators are allowed.` to `Basic calculators are prohibited.` in [exam_rules.txt](exam_rules.txt) between runs. Keep the observation list intact and replay the same sequence. The server checks the exact prohibition line from the prompt used for each request. It ignores the basic-calculator description by default. Record any separate local phone misclassification as an error. Restore the original rule after the comparison.
+
 ## Run on this PC
 
 For a running session use the [live dashboard](http://127.0.0.1:8767). For a fresh GPU session follow the [Runpod instructions](#runpod-a40-with-qwen36-27b). For an offline test only, start the local baseline in a terminal.
@@ -58,9 +60,9 @@ Leave the terminal running and open the [offline dashboard](http://127.0.0.1:876
 
 On this laptop the installed phone app is **IP Webcam**. Its standard **Primary camera** mode delivered 1280 × 720 video. Camera2 timed out. Audio and cloud streaming are off.
 
-1. Connect the configured phone by USB and authorize USB debugging for this laptop. In IP Webcam tap **Start server** and wait for the camera preview.
-2. On this laptop, forward the phone port with `~/.local/share/redbox/platform-tools/adb forward tcp:18080 tcp:8080`. In the same dashboard choose **Connect source → Android or CCTV** and enter the authenticated RTSP address using the forwarded host and port in the masked field. Keep the address private.
-3. Press **Stop** in Redbox and **Stop → Yes** on the phone when finished. Remove your forward with `~/.local/share/redbox/platform-tools/adb forward --remove tcp:18080`. Keep authentication enabled and switch USB debugging off when no longer needed.
+1. Connect the configured phone by USB and authorize this laptop for debugging. Run `~/.local/share/redbox/platform-tools/adb devices -l` and match the serial and model to the intended phone. Replace `SERIAL` below with its serial. In IP Webcam tap **Start server**. Keep authentication enabled and use a trusted private network. The phone server may also be reachable over Wi-Fi while USB is connected.
+2. Run `~/.local/share/redbox/platform-tools/adb -s SERIAL forward --no-rebind tcp:18080 tcp:8080`. If the port is taken, leave the existing forward alone. After success, choose **Connect source → Android or CCTV**. In the masked field use the phone's authenticated RTSP address with host and port replaced by `127.0.0.1:18080`. Preserve the private credentials and stream path. Keep the address private.
+3. Press **Stop** in Redbox and **Stop → Yes** on the phone when finished. Check `~/.local/share/redbox/platform-tools/adb forward --list`. Only if this session created the matching serial and port pair, run `~/.local/share/redbox/platform-tools/adb -s SERIAL forward --remove tcp:18080`. Verify removal and switch USB debugging off when no longer needed.
 
 ## Old Android as a fixed camera
 
