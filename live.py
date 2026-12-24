@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -43,6 +44,26 @@ DEVICE_OBSERVATIONS = {
     "tablet large touchscreen in use",
     "calculator graph on display",
     BASIC_CALCULATOR,
+}
+
+SCENE_OBSERVATIONS = {
+    "lap": {"repeated handling below desk"},
+    "peek": {"leaning over a neighboring sheet", "leaning toward exposed sheet ahead"},
+    "show": {"sheet held toward neighbor", "sheet tilted toward desk behind"},
+    "pass": {
+        "slip moving between hands",
+        "booklet moving between desks",
+        "writing on another desk's sheet",
+    },
+    "notes": {
+        "checking writing on palm",
+        "checking writing on clothing",
+        "checking writing on desk",
+        "checking writing on stationery",
+        "checking writing on lap",
+        "checking slip under page",
+    },
+    "swap": {"concealed sheet replacing page", "booklets exchanged between desks"},
 }
 
 
@@ -98,19 +119,50 @@ def select_window(frames):
     ]
 
 
-def supported(marks, views):
+def lap_activity(box, views, times):
+    """Select evidence of separate bouts of change in the reported hand region."""
+    x, y, r, b = box
+    if r - x > 0.5 or (r - x) * (b - y) > 0.16:
+        return None
+    h, w = views[0].shape
+    rows = slice(int(y * h), int(b * h) + 1)
+    cols = slice(int(x * w), int(r * w) + 1)
+    if min(views[0][rows, cols].shape) < 5:
+        return None
+    changes = []
+    for i, (before, after) in enumerate(itertools.pairwise(views), 1):
+        diff = cv2.absdiff(before, after) > 15
+        # A global exposure change is weak evidence for a moving hand.
+        if diff[rows, cols].mean() > diff.mean() + 0.04:
+            changes.append(i)
+    # Ignore isolated changes. One reach, a pause and a single cut are
+    # insufficient to support a second episode of visible handling.
+    bouts = []
+    for _, run in itertools.groupby(enumerate(changes), lambda pair: pair[1] - pair[0]):
+        indices = [i for _, i in run]
+        if len(indices) >= 2:
+            bouts.append(indices)
+    if len(bouts) < 2:
+        return None
+    first, last = bouts[0], bouts[-1]
+    if times[last[-1]] - times[first[0]] < 0.6 or times[-1] - times[last[-1]] > 1.0:
+        return None
+    return times[first[0]], times[(first[-1] + last[0]) // 2]
+
+
+def supported(marks, views, times=None):
     """Don't interpret one cut or a held pose as repeated movement."""
     result = []
     for mark in marks:
         if mark.kind in {"mouth", "ear"}:
             # A model guess cannot establish lip cycles or a hidden earpiece.
             continue
-        if mark.kind == "lap" and not any(
-            term in mark.detail.lower()
-            for term in ("twice", "again", "repeat", "multiple", "several")
-        ):
-            continue
-        if mark.kind in {"signal", "lap"}:
+        if mark.kind == "lap":
+            activity = lap_activity(mark.box, views, times) if times else None
+            if not activity:
+                continue
+            mark = replace(mark, since=activity[0], peak=activity[1])
+        if mark.kind == "signal":
             x, y, r, b = mark.box
             crops = [
                 v[int(y * 144) : int(b * 144) + 1, int(x * 256) : int(r * 256) + 1]
@@ -206,7 +258,7 @@ def analyze(model, samples):
                 if mark.kind != "device"
                 or mark.detail.lower().rstrip(".") != BASIC_CALCULATOR
             ]
-        return status, supported(marks, views)
+        return status, supported(marks, views, [t for t, _ in samples])
     finally:
         conn.close()
 
@@ -262,6 +314,7 @@ class LiveReview:
         self.resume = 0
         self.overlays = {}
         self.face_anchors = deque(maxlen=360)
+        self.context_start = None
         self.patches = []
         self.candidates = []
         self.times = deque(maxlen=60)
@@ -289,6 +342,7 @@ class LiveReview:
         self.resume = t + 0.65
         self.frames.clear()
         self.face_anchors.clear()
+        self.context_start = None
         self.overlays.clear()
         self.patches.clear()
         self.candidates.clear()
@@ -390,6 +444,16 @@ class LiveReview:
                         if last - f.seen < 0.25
                     ]
                     self.face_anchors.append((last, boxes))
+                    # Keep both dips in the next ordinary model request. No
+                    # position, pose estimate or extra request leaves the PC.
+                    self.context_start = min(
+                        (
+                            f.context_start
+                            for f in checker.faces
+                            if last - f.seen < 0.25 and f.context_start is not None
+                        ),
+                        default=None,
+                    )
                 self.overlays[group] = (last + (0.32 if face else 0.40), marks)
                 for mark in marks:
                     if mark.positions:
@@ -444,7 +508,7 @@ class LiveReview:
         self.alert(mark, evidence, latency, count, boxes)
 
     def anchor(self, mark, stamp):
-        if mark.kind not in {"look", "mouth", "peek", "lap"}:
+        if mark.kind not in {"look", "mouth", "peek"}:
             return None
         x, y, r, b = mark.box
         candidates = []
@@ -467,6 +531,7 @@ class LiveReview:
                 self.frames.clear()
                 self.latest = None
                 self.face_anchors.clear()
+                self.context_start = None
                 self.patches.clear()
                 self.candidates.clear()
                 self.overlays.clear()
@@ -494,6 +559,20 @@ class LiveReview:
                     continue
                 kind = "SIGNAL"
             else:
+                allowed = SCENE_OBSERVATIONS.get(mark.kind, ())
+                if mark.detail.lower().removesuffix(".") not in allowed:
+                    continue
+                if mark.kind == "lap":
+                    # A face can also contain local motion. Do not treat a
+                    # misplaced model box on a known face as a hand.
+                    x, y, r, b = mark.box
+                    if mark.peak is None or any(
+                        a <= (x + r) / 2 <= u and c <= (y + b) / 2 <= v
+                        for t, boxes in reversed(self.face_anchors)
+                        if abs(t - stamp) <= 0.25
+                        for a, c, u, v in boxes
+                    ):
+                        continue
                 accepted.append(mark)
                 continue
             # Repeated claims must describe the same region on two different
@@ -532,6 +611,8 @@ class LiveReview:
                 since = min(
                     last - 2.4, self.last_sent if self.last_sent is not None else last
                 )
+                if self.context_start is not None:
+                    since = min(since, self.context_start - 0.2)
                 window = [s for s in self.frames if s[0] >= since - 0.05]
                 samples = select_window(
                     window if len(window) >= 3 else list(self.frames)[-3:]
@@ -573,13 +654,12 @@ class LiveReview:
                 self.patches.clear()
                 for raw in self.confirmed(marks, last):
                     box = self.anchor(raw, last) or square(raw.box, img.shape)
-                    mark = Mark(raw.kind, box, raw.detail, samples[0][0])
+                    evidence = [samples[0], samples[len(samples) // 2], samples[-1]]
+                    if raw.kind == "lap":
+                        frames = dict(samples)
+                        evidence[:2] = [(t, frames[t]) for t in (raw.since, raw.peak)]
+                    mark = Mark(raw.kind, box, raw.detail, evidence[0][0])
                     self.patches.append(
                         (self.latest[0] + 2.5, mark.kind, mark.box, reference)
                     )
-                    self.emit(
-                        mark,
-                        [samples[0], samples[len(samples) // 2], samples[-1]],
-                        latency,
-                        len(samples),
-                    )
+                    self.emit(mark, evidence, latency, len(samples))

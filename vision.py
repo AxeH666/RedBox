@@ -61,7 +61,7 @@ class Detector:
             grid.extend((x, y, stride) for y in range(size) for x in range(size))
         self.grid = np.array(grid)
 
-    def faces(self, img):
+    def faces(self, img, *, with_pitch=False):
         boxes, scores = [], []
         for x, y, tile in tiles(img):
             h, w = tile.shape[:2]
@@ -80,8 +80,11 @@ class Detector:
             r = int(max(w, h) * 0.60)
             box = max(cx - r, 0), max(cy - r, 0), min(cx + r, W), min(cy + r, H)
             a, b, c, d = box
-            yaw = self.pose(blob(img[b:d, a:c], 60))["fc_y"].item()
-            result.append((box, round(yaw)))
+            pose = self.pose(blob(img[b:d, a:c], 60))
+            face = (box, round(pose["fc_y"].item()))
+            if with_pitch:
+                face += (round(pose["fc_p"].item()),)
+            result.append(face)
         return sorted(result)
 
     def phones(self, img):

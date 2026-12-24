@@ -198,7 +198,7 @@ def test_mouth_box_from_landmark_sequence():
     from motion import Motion
 
     detector = Mock()
-    detector.faces.return_value = [((120, 90, 240, 210), 31)]
+    detector.faces.return_value = [((120, 90, 240, 210), 31, 0)]
     img = np.zeros((360, 640, 3), np.uint8)
     tracker = Motion(detector)
     marks = []
@@ -216,7 +216,7 @@ def test_mouth_box_from_landmark_sequence():
     assert abs((r - x) * 640 - (b - y) * 360) < 0.1
     # The short visual hold must move with the same face after it stops mouthing.
     for t, left in [(1.08, 180), (1.28, 240)]:
-        detector.faces.return_value = [((left, 90, left + 120, 210), 31)]
+        detector.faces.return_value = [((left, 90, left + 120, 210), 31, 0)]
         current, _ = tracker.update(t, img)
         assert current[0].box[0] == pytest.approx(x + (left - 120) / 640)
     assert tracker.update(1.56, img)[0] == []
@@ -233,7 +233,7 @@ def test_head_track_survives_multiple_detections_at_camera_scale():
     tracker = Motion(detector)
     for i in range(27):
         detector.faces.return_value = [
-            ((140 + i % 3, 50, 172 + i % 3, 82), 52 if i < 13 else 14)
+            ((140 + i % 3, 50, 172 + i % 3, 82), 52 if i < 13 else 14, 0)
         ]
         marks, _ = tracker.update(i / 5, img)
         if i < 22:
@@ -445,6 +445,202 @@ def test_basic_calculator_requires_prohibition_in_the_prompt(monkeypatch, tmp_pa
             assert payload["messages"][0]["content"][0]["text"] == text
             assert bool(marks) == (policy == "prohibited")
             assert bool(worker.confirmed(marks, stamp)) == (stamp == 4)
+    finally:
+        stop.set()
+        worker.finish()
+        worker.worker.join(1)
+
+
+def test_partial_lip_closures_need_pixel_motion():
+    def cycles(sequence, flow):
+        tracker = LipCycles()
+        previous = sequence[0]
+        hits = []
+        for i, gap in enumerate(sequence):
+            change = gap - previous if flow == "pixels" else flow
+            if tracker.update(i / 25, gap, change):
+                hits.append(i)
+            previous = gap
+        return hits
+
+    partial = [0.055, 0.055, 0.092, 0.092, 0.055, 0.055] * 4
+    assert cycles(partial, "pixels") == [23]
+    assert not cycles(partial, None)
+    larger = [0.06, 0.06, 0.12, 0.12, 0.07, 0.07] * 3
+    assert cycles(larger, "pixels")
+    assert not cycles(larger, 0)
+    assert not cycles(larger, 0.23)
+    assert not cycles([0.06, 0.06, 0.15, 0.06, 0.06, 0.06] * 6, "pixels")
+
+
+def test_oblique_motion_and_profile_loss():
+    from motion import Motion
+
+    detector = Mock()
+    detector.faces.return_value = [((120, 90, 240, 210), 60, 8)]
+    tracker = Motion(detector)
+    frame = np.zeros((360, 640, 3), np.uint8)
+    for i, gap in enumerate([0.01, 0.01, 0.1, 0.1, 0.1, 0.01, 0.01] * 3):
+        xyz = np.zeros((468, 3), np.float32)
+        xyz[61, 0], xyz[291, 0] = 65, 125
+        xyz[[87, 14, 317], 1] = gap * 60
+        detector.mesh.return_value = (xyz, np.array([5.0]))
+        marks, _ = tracker.update(i / 25, frame)
+    assert [m.kind for m in marks] == ["mouth"]
+    detector.faces.return_value = [((120, 90, 240, 210), 68, 8)]
+    assert tracker.update(1, frame)[0] == []
+    assert tracker.visible == tracker.cycles == 0
+
+
+def test_pitch_only_extends_context_after_two_separate_dips():
+    from motion import DownwardChecks
+
+    for rest in (-10, 22):
+        tracker = DownwardChecks()
+        offsets = [0] * 9 + [4, -6, 15, 4, 0] + [17] * 7 + [2] + [17] * 3
+        for i, delta in enumerate(offsets):
+            assert tracker.update(i / 5, rest + delta) is None
+        assert len(tracker.dips) == 1
+        for i, delta in enumerate([0, 0, 18, 18, 18], len(offsets)):
+            result = tracker.update(i / 5, rest + delta)
+        assert result == pytest.approx(14 / 5)
+        assert tracker.update(8, rest + 18) is None
+        assert tracker.base is None and not tracker.dips
+
+
+def test_dips_expand_one_window_and_never_alert_alone(monkeypatch):
+    from motion import Motion
+
+    detector = Mock()
+    frame = np.zeros((180, 320, 3), np.uint8)
+    motion = Motion(detector)
+    # Small faces have unreliable mouth geometry but still provide head pose.
+    offsets = [0] * 9 + [18] * 3 + [0] * 10 + [18] * 3
+    for i, pitch in enumerate(offsets):
+        detector.faces.return_value = [((50, 50, 90, 90), 0, pitch)]
+        assert motion.update(i / 5, frame) == ([], False)
+    assert motion.faces[0].context_start == 1.8
+
+    review = Mock(return_value=("UNCLEAR", []))
+    monkeypatch.setattr(live, "analyze", review)
+    stop = threading.Event()
+    alert = Mock()
+    worker = LiveReview(threading.RLock(), stop, "test", alert)
+    try:
+        with worker.ready:
+            worker.context_start = motion.faces[0].context_start
+            worker.last_sent = 3.8
+            for i in range(126):
+                worker.sample(i / 25, b"frame")
+            worker.finish()
+        worker.worker.join(2)
+        review.assert_called_once()
+        _, samples = review.call_args.args
+        assert len(samples) == 33
+        assert samples[0][0] <= 1.8 and samples[-1][0] == 5
+        assert worker.info["status"] == "Unclear view"
+        alert.assert_not_called()
+        worker.reset_view(6)
+        assert worker.context_start is None
+    finally:
+        stop.set()
+        worker.finish()
+        worker.worker.join(1)
+
+
+def test_lap_needs_separate_recent_changes_in_a_local_hand_region():
+    still = np.zeros((144, 256), np.uint8)
+    hand = still.copy()
+    hand[95:115, 90:110] = 128
+    box = (0.3, 0.6, 0.5, 0.85)
+    times = [i / 4 for i in range(9)]
+    frames = [still, hand, still, still, still, still, hand, still, hand]
+    assert live.lap_activity(box, frames, times) == (0.25, 1.0)
+    assert not live.lap_activity((0.1, 0.2, 0.9, 0.95), frames, times)
+    assert not live.lap_activity((0.3, 0.1, 0.4, 0.5), frames, times)
+    assert not live.lap_activity((0.35, 0.7, 0.36, 0.72), frames, times)
+    for views in (
+        [still] * 9,
+        [still, hand, still] + [still] * 6,
+        [still, hand, still, hand] + [hand] * 5,
+        [still, hand, still, still, hand] + [hand] * 4,
+        [still, still + 128, still] * 3,
+    ):
+        assert not live.lap_activity(box, views, times)
+    assert not live.lap_activity(box, frames, [t / 4 for t in times])
+
+
+def test_model_lap_evidence_tracks_hand_without_snapping_to_face(monkeypatch):
+    server = Mock()
+    monkeypatch.setattr(live, "HTTPConnection", server)
+    reply = server.return_value.getresponse.return_value
+    reply.status = 200
+    reply.read.return_value = json.dumps(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": "LAP|[300,600,500,850]|Repeated handling below desk."
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+    ).encode()
+    alert = Mock()
+    stop = threading.Event()
+    worker = LiveReview(threading.RLock(), stop, "test", alert)
+    still = np.zeros((288, 512, 3), np.uint8)
+    hand = still.copy()
+    hand[190:230, 180:220] = 128
+    try:
+        with worker.ready:
+            # Close enough to attract the old face-based evidence box.
+            worker.face_anchors.append((2, [(0.32, 0.53, 0.48, 0.68)]))
+            for i, frame in enumerate(
+                [still, hand, still, still, still, still, hand, still, hand]
+            ):
+                worker.sample(i / 4, cv2.imencode(".jpg", frame)[1].tobytes(), frame)
+            worker.finish()
+        worker.worker.join(2)
+        server.assert_called_once()
+        alert.assert_called_once()
+        mark, evidence, _, count, boxes = alert.call_args.args
+        assert mark.kind == "lap" and count == 9
+        assert [t for t, _ in evidence] == [0.25, 1.0, 2.0]
+        assert boxes == [None, None, square((0.3, 0.6, 0.5, 0.85), hand.shape)]
+        worker.face_anchors.append((2, [(0.3, 0.6, 0.5, 0.85)]))
+        _, proposed = analyze("test", [(t, data) for t, data in worker.frames])
+        assert proposed and not worker.confirmed(proposed, 2)
+        assert worker.confirmed(proposed, 2.4)
+    finally:
+        stop.set()
+        worker.finish()
+        worker.worker.join(1)
+
+
+def test_traditional_cues_require_specific_visible_observations():
+    stop = threading.Event()
+    worker = LiveReview(threading.RLock(), stop, "test", Mock())
+    try:
+        prompt = live.RULES.read_text().lower()
+        for name, options in live.SCENE_OBSERVATIONS.items():
+            for observation in options:
+                assert f'"{observation}"' in prompt
+                _, marks = parse(f"{name.upper()}|[100,300,450,600]|{observation}.")
+                if name == "lap":
+                    assert not worker.confirmed(marks, 3)
+                else:
+                    assert worker.confirmed(marks, 3) == marks
+        for unsupported in (
+            "LAP|[100,500,200,800]|Looking down repeatedly",
+            "SHOW|[100,300,450,600]|Turning page",
+            "PASS|[100,300,450,600]|Hands near each other",
+            "SWAP|[100,300,450,600]|Stack of pages",
+            "NOTES|[100,300,450,600]|Possibly hidden note",
+            "PEEK|[100,300,450,600]|Brief glance at camera",
+        ):
+            assert not worker.confirmed(parse(unsupported)[1], 4)
     finally:
         stop.set()
         worker.finish()
