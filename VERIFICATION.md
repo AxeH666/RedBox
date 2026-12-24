@@ -11,7 +11,9 @@ Compared with `171944f` on Ubuntu 24.04.5 and Python 3.12.3, the revised local t
 | Mouth movement | Six groups of marks before and three after. The revised tracker responded within both deliberate mouth-movement sequences and stayed quiet in the chin-touch sequence. One additional group appeared earlier. No independent labels or precision estimate. |
 | Phone tracking | The revised confirmation logic retained the upright phone using 506 recorded detector samples spaced 240 ms apart. The sample is too small to estimate the miss rate. |
 | Model output | Offline tests rejected unsupported phone, ear and hand-signal suggestions and required consecutive localized observations for other named devices. No new cloud requests were made by these tests. |
-| Regression checks | 27 tests passed in 45.46 seconds and the Chromium flow passed in 71.64 seconds with logical CPUs 8–19. All six model checksums passed. |
+| Regression checks | The first pass had 27 tests in 45.46 seconds and a Chromium walkthrough in 71.64 seconds. Independent review found four cases missing from those checks. After corrections, 29 tests passed in 40.15 seconds and the Chromium flow passed in 67.21 seconds with logical CPUs 8–19. All six model checksums passed. |
+
+The additional checks cover misleading model labels for ear and phone gestures, timestamps for moving phone boxes, a lip marker following a moving face, and separate review items for a watch and a phone. These are controlled regressions. The revised list of accepted device and signal descriptions has not been measured with a fresh live model session.
 
 The [component record](IMPLEMENTATION_PLAN.md) points to the source and review. Treat this as a regression check on development footage. See [L-06](LIMITATIONS.md#l-06) for remaining risks. No private recording, raw camera evidence or notes belong in this repository.
 

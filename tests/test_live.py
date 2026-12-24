@@ -214,6 +214,12 @@ def test_mouth_box_from_landmark_sequence():
     x, y, r, b = marks[0].box
     assert x < 120 / 640 and r > 240 / 640
     assert abs((r - x) * 640 - (b - y) * 360) < 0.1
+    # The short visual hold must move with the same face after it stops mouthing.
+    for t, left in [(1.08, 180), (1.28, 240)]:
+        detector.faces.return_value = [((left, 90, left + 120, 210), 31)]
+        current, _ = tracker.update(t, img)
+        assert current[0].box[0] == pytest.approx(x + (left - 120) / 640)
+    assert tracker.update(1.56, img)[0] == []
 
 
 def test_head_track_survives_multiple_detections_at_camera_scale():
@@ -339,6 +345,72 @@ def test_distinct_mouth_bursts_do_not_share_a_ten_second_cooldown():
                 3,
             )
         assert alert.call_count == 2
+    finally:
+        stop.set()
+        worker.finish()
+        worker.worker.join(1)
+
+
+def test_model_device_and_signal_need_a_specific_visible_feature():
+    stop = threading.Event()
+    worker = LiveReview(threading.RLock(), stop, "test", Mock())
+    still = np.zeros((144, 256), np.uint8)
+    moving = [still, still + 100, still, still + 100]
+    try:
+
+        def check(line, stamp):
+            _, marks = parse(line)
+            return worker.confirmed(live.supported(marks, moving), stamp)
+
+        box = "|[100,120,170,200]|"
+        invalid = (
+            "DEVICE" + box + "EARPIECE hand touching ear",
+            "DEVICE" + box + "WATCH phone near face",
+            "DEVICE" + box + "WATCH",
+            "DEVICE" + box + "EARPIECE no visible earbud stem",
+            "SIGNAL" + box + "Finger rubbing ear",
+            "SIGNAL" + box + "Two fingers raised twice to chin",
+        )
+        for line in invalid:
+            assert not check(line, 1)
+            assert not check(line, 2)
+        prompt = live.RULES.read_text().lower()
+        for feature in sorted(live.DEVICE_OBSERVATIONS):
+            assert feature in prompt
+            assert not check("DEVICE" + box + feature, 3)
+            assert check("DEVICE" + box + feature, 4)
+        signal = "SIGNAL" + box + "Two fingers raised twice."
+        assert not check(signal, 5)
+        assert check(signal, 6)
+    finally:
+        stop.set()
+        worker.finish()
+        worker.worker.join(1)
+
+
+def test_phone_evidence_follows_one_track_and_other_devices_stay_separate():
+    from motion import Phones
+
+    detector = Mock()
+    tracker = Phones(detector)
+    frame = np.zeros((360, 640, 3), np.uint8)
+    for t, x in [(0.2, 280), (0.4, 300), (0.6, 320)]:
+        detector.phones.return_value = [((x, 40, x + 40, 135), 0.94)]
+        marks = tracker.update(t, frame)
+    (phone,) = marks
+    positions = dict(phone.positions)
+    assert list(positions) == [0.2, 0.4, 0.6]
+    assert positions[0.2][0] < positions[0.4][0] < phone.box[0]
+    alert = Mock()
+    stop = threading.Event()
+    worker = LiveReview(threading.RLock(), stop, "test", alert)
+    try:
+        _, watches = parse("DEVICE|[480,700,560,820]|WATCH illuminated screen on wrist")
+        worker.emit(watches[0], [(0, b""), (0.1, b""), (0.3, b"")], 1, 3)
+        assert alert.call_args.args[-1] == [None, None, watches[0].box]
+        worker.emit(phone, [(0, b""), (0.2, b""), (0.6, b"")], None, 3)
+        assert alert.call_count == 2
+        assert alert.call_args.args[-1] == [None, positions[0.2], phone.box]
     finally:
         stop.set()
         worker.finish()

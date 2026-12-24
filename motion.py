@@ -1,7 +1,7 @@
 """Local geometry for the live console. Tracks expire on occlusion or camera movement."""
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from statistics import median
 
 import cv2
@@ -47,6 +47,8 @@ class Mark:
     since: float
     # Select a representative earlier frame, e.g. a mouth opening.
     peak: float | None = None
+    # Timestamped detections belonging to this phone track only.
+    positions: tuple = ()
 
 
 class LipCycles:
@@ -330,7 +332,7 @@ class Motion:
                 )
                 face.mouth_until = t + 0.48
             if face.mouth and t <= face.mouth_until:
-                marks.append(face.mouth)
+                marks.append(replace(face.mouth, box=box))
         self.previous_lips = gray
         return marks, moved
 
@@ -358,7 +360,7 @@ class Phones:
             ):
                 previous.remove(match)
                 history = match[1]
-            history.append((t, score))
+            history.append((t, score, box))
             while t - history[0][0] > 1.5:
                 history.popleft()
             found.append((box, history))
@@ -366,7 +368,7 @@ class Phones:
             if (
                 len(history) >= 3
                 and t - history[0][0] >= 0.30
-                and sum(conf >= 0.70 for _, conf in history) >= 2
+                and sum(conf >= 0.70 for _, conf, _ in history) >= 2
             ):
                 marks.append(
                     Mark(
@@ -374,6 +376,7 @@ class Phones:
                         box,
                         "Phone-shaped object visible in multiple frames. Check for a permitted calculator or other aid.",
                         history[0][0],
+                        positions=tuple((stamp, pos) for stamp, _, pos in history),
                     )
                 )
         self.previous = found

@@ -32,6 +32,22 @@ CATEGORIES = {
     "SWAP",
 }
 
+# Constrain ambiguous model cues to complete observations in the prompt.
+# A category prefix alone could turn "EARPIECE hand on ear" into an alert.
+DEVICE_OBSERVATIONS = {
+    "watch illuminated screen on wrist",
+    "earpiece visible earbud stem",
+    "earpiece wired earbud in ear",
+    "glasses camera lens on frame",
+    "tablet large touchscreen in use",
+    "calculator graph on display",
+}
+
+
+def device_type(mark):
+    detail = mark.detail.lower().rstrip(".")
+    return detail.split()[0] if detail in DEVICE_OBSERVATIONS else None
+
 
 def parse(text):
     text = text.strip()
@@ -234,7 +250,7 @@ class LiveReview:
         self.generation = 0
         self.resume = 0
         self.overlays = {}
-        self.anchors = {"face": deque(maxlen=360), "phone": deque(maxlen=100)}
+        self.face_anchors = deque(maxlen=360)
         self.patches = []
         self.candidates = []
         self.times = deque(maxlen=60)
@@ -261,8 +277,7 @@ class LiveReview:
         self.generation += 1
         self.resume = t + 0.65
         self.frames.clear()
-        for history in self.anchors.values():
-            history.clear()
+        self.face_anchors.clear()
         self.overlays.clear()
         self.patches.clear()
         self.candidates.clear()
@@ -358,24 +373,24 @@ class LiveReview:
                         cycles=checker.cycles,
                         camera="Calibrating" if last < self.resume + 1.5 else "Steady",
                     )
-                boxes = (
-                    [
+                    boxes = [
                         square(f.box, img.shape, 1.06)
                         for f in checker.faces
                         if last - f.seen < 0.25
                     ]
-                    if face
-                    else [m.box for m in marks]
-                )
-                self.anchors[group].append((last, boxes))
+                    self.face_anchors.append((last, boxes))
                 self.overlays[group] = (last + (0.32 if face else 0.40), marks)
                 for mark in marks:
-                    history = [
-                        item
-                        for item in self.frames
-                        if item[0] <= last
-                        and item[0] >= max(last - 2.6, mark.since - 0.25)
-                    ]
+                    if mark.positions:
+                        positions = dict(mark.positions)
+                        history = [item for item in self.frames if item[0] in positions]
+                    else:
+                        history = [
+                            item
+                            for item in self.frames
+                            if item[0] <= last
+                            and item[0] >= max(last - 2.6, mark.since - 0.25)
+                        ]
                     if len(history) < 3:
                         continue
                     mid = history[len(history) // 2]
@@ -395,33 +410,34 @@ class LiveReview:
             if mark.kind != other.kind or abs(t - when) >= interval:
                 continue
             # A phone moves vertically between a lap, a hand and the desk.
-            # A delayed model result can also refer to the same earlier sighting.
+            # Never let another device suppress an independent phone track.
+            if mark.kind == "device" and device_type(mark) != device_type(other):
+                continue
             dx = abs(mark.box[0] + mark.box[2] - other.box[0] - other.box[2]) / 2
             if nearby(mark.box, other.box) or (
-                mark.kind == "device" and dx < 0.21 and abs(t - when) < 6
+                mark.kind == "device"
+                and device_type(mark) is None
+                and dx < 0.21
+                and abs(t - when) < 6
             ):
                 if t > when:
                     self.last_alert[i] = (t, mark)
                 return
         self.last_alert.append((t, mark))
-        boxes = (
-            [None] * len(evidence)
-            if mark.kind == "device" and latency is not None
-            else [self.anchor(mark, stamp) for stamp, _ in evidence]
-        )
+        if mark.kind == "device":
+            positions = dict(mark.positions)
+            boxes = [positions.get(stamp) for stamp, _ in evidence]
+        else:
+            boxes = [self.anchor(mark, stamp) for stamp, _ in evidence]
         boxes[-1] = boxes[-1] or mark.box
         self.alert(mark, evidence, latency, count, boxes)
 
     def anchor(self, mark, stamp):
-        if mark.kind in {"look", "mouth", "peek", "lap"}:
-            history = self.anchors["face"]
-        elif mark.kind == "device":
-            history = self.anchors["phone"]
-        else:
+        if mark.kind not in {"look", "mouth", "peek", "lap"}:
             return None
         x, y, r, b = mark.box
         candidates = []
-        for t, boxes in reversed(history):
+        for t, boxes in reversed(self.face_anchors):
             if t < stamp - 0.45:
                 break
             if abs(t - stamp) > 0.45:
@@ -429,12 +445,7 @@ class LiveReview:
             for box in boxes:
                 a, c, d, e = box
                 dist = math.hypot((a + d - x - r) / 2, (c + e - y - b) / 2)
-                if (
-                    mark.kind == "device"
-                    and abs(a + d - x - r) < 0.27
-                    and dist < 0.4
-                    or dist < max(0.14, min(0.27, (d - a) * 0.9))
-                ):
+                if dist < max(0.14, min(0.27, (d - a) * 0.9)):
                     candidates.append((dist + abs(t - stamp) * 0.13, box))
         return min(candidates)[1] if candidates else None
 
@@ -444,8 +455,7 @@ class LiveReview:
             if self.stop.is_set():
                 self.frames.clear()
                 self.latest = None
-                for anchors in self.anchors.values():
-                    anchors.clear()
+                self.face_anchors.clear()
                 self.patches.clear()
                 self.candidates.clear()
                 self.overlays.clear()
@@ -460,12 +470,15 @@ class LiveReview:
             if mark.kind == "device":
                 # Phone boxes come exclusively from the multi-frame local track.
                 # A delayed model reply must never resurrect a phone on a face.
-                kind = mark.detail.split()[0].upper()
-                if kind not in {"WATCH", "EARPIECE", "GLASSES", "TABLET", "CALCULATOR"}:
+                kind = device_type(mark)
+                if not kind:
                     continue
             elif mark.kind == "signal":
-                if not re.search(
-                    r"\b(?:fingers?|thumbs?)\b", mark.detail, re.IGNORECASE
+                if not re.fullmatch(
+                    r"(?:thumb|index finger|one finger|(?:two|three|four) fingers) "
+                    r"raised (?:twice|repeatedly)\.?",
+                    mark.detail,
+                    re.IGNORECASE,
                 ):
                     continue
                 kind = "SIGNAL"
@@ -548,9 +561,7 @@ class LiveReview:
                 )
                 self.patches.clear()
                 for raw in self.confirmed(marks, last):
-                    box = (
-                        self.anchor(raw, last) if raw.kind != "device" else None
-                    ) or square(raw.box, img.shape)
+                    box = self.anchor(raw, last) or square(raw.box, img.shape)
                     mark = Mark(raw.kind, box, raw.detail, samples[0][0])
                     self.patches.append(
                         (self.latest[0] + 2.5, mark.kind, mark.box, reference)
