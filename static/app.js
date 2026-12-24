@@ -10,8 +10,8 @@ const kinds = {
   pass: ['Possible exchange', 'Exchange', 'users-round'],
   notes: ['Possible notes', 'Notes', 'flag'],
   signal: ['Possible signal', 'Signal', 'users-round'],
-  mouth: ['Repeated mouth movement', 'Possible talking', 'activity'],
-  ear: ['Repeated ear adjustments', 'Ear movement', 'activity'],
+  mouth: ['Repeated mouth movement', 'Lip motion', 'activity'],
+  ear: ['Previous ear cue', 'Previous cue', 'activity'],
   look: ['Repeated or sustained turn', 'Head turn', 'move-horizontal'],
   lap: ['Repeated checks below desk', 'Below desk', 'eye'],
   swap: ['Possible paper swap', 'Paper swap', 'flag'],
@@ -337,7 +337,7 @@ function render() {
     $('batch').textContent = (ai.views || '—') + ' frames';
     $('cameraState').textContent = active ? ai.camera || 'Starting' : 'Idle';
     $('lipState').textContent = !active ? 'Idle' : ai.face_error ? 'Unavailable' :
-      ai.mouths ? 'Visible' + (ai.cycles ? ' · ' + Math.min(3, ai.cycles) + '/3' : '') : 'Limited view';
+      ai.mouths ? 'Visible' + (ai.cycles ? ' · ' + ai.cycles + ' recent' : '') : 'Limited view';
     $('lipState').classList.toggle('limited', active && !ai.mouths);
     $('trackingIssue').hidden = !(active && (ai.face_error || ai.phone_error));
   }
@@ -585,7 +585,7 @@ $('settings').onclick = () => {
       (desktop ? 'Disable desktop alerts' : 'Enable desktop alerts') +
       '</button><br><br><h3>Local vision</h3><p>YOLOX detects phones. OpenVINO estimates head angles. Alerts require repeated observations over 1 second for phones, 2 seconds for facing pairs and 3 seconds for head turns.</p><h3>Optional vision review</h3><p>' +
       (s.live_available
-        ? 'Qwen checks up to 33 sampled views at a time. Local tracking measures lip movement, head turns and phones. Red squares show approximate locations. Repeated mouth movement can also be silent reading or chewing. No audio is sent. Keep the camera steady and start in your normal writing position. Choose Local detectors to keep automatic analysis on this PC.'
+        ? 'Qwen checks up to 33 views at a time. Local tracking checks for repeated phone detections, head turns and lip movement. The lip counter shows recent cycles, not a speech verdict. A profile or blocked face can limit tracking. Red squares are approximate. No audio is sent. Keep the camera steady. Choose Local detectors to keep automatic analysis on this PC.'
         : s.self_hosted
         ? escapeText(s.model) + ' runs on your model server. Three crops are sent only after confirmation. A tunnel can route them to your GPU host.'
         : s.cloud

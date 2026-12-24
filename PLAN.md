@@ -25,8 +25,8 @@ Open [the local console](http://127.0.0.1:8765). If it is stopped, run `cd ~/red
 
 **Goal.** Test traditional cheating and device use from the front and side. Record what each camera can see, independently of any alert.
 
-1. **Check the webcam.** Select Local webcam, index 0. Switch sources in one console or run `PORT=8766 ./run.sh` from ~/redbox for [a second console](http://127.0.0.1:8766).
-2. **Compare views.** With consenting adults, try side-by-side and front-to-back seating. Wave once to mark a common start. Keep microphones off.
+1. **Check the webcam.** Select Local webcam, index 0. Use the same console for both views. Stop one source before switching to the other.
+2. **Compare views.** With consenting adults, try side-by-side and front-to-back seating. Repeat the same sequence for each view and wave once to mark each start. Keep microphones off.
 3. **Collect examples.** Save approved sequences and note the action times. Use a separate capture tool if needed. Redbox currently keeps three stills per alert.
 
 | Action to stage | Ordinary comparison |
