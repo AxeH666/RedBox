@@ -93,20 +93,37 @@ def test_busy_model_uses_latest_window_and_groups_repeats(monkeypatch):
     alert.assert_called_once()
 
 
-@pytest.mark.parametrize("kind", ["DEVICE", "SHOW"])
-def test_stop_discards_pending_result(monkeypatch, kind):
+@pytest.mark.parametrize(
+    "line",
+    [
+        "DEVICE|[320,240,450,530]|WATCH illuminated screen on wrist",
+        "SHOW|[320,240,450,530]|Sheet held toward neighbor",
+    ],
+)
+def test_stop_discards_pending_result(monkeypatch, line):
     stop = threading.Event()
     started = threading.Event()
+    result = parse(line)
 
     def review(model, samples):
         started.set()
         assert stop.wait(2)
-        return parse(f"{kind}|[320,240,450,530]|Visible object.")
+        return result
 
     monkeypatch.setattr(live, "analyze", review)
     alert = Mock()
     monkeypatch.setattr(live, "decode", lambda _: np.zeros((50, 100, 3), np.uint8))
     worker = LiveReview(threading.RLock(), stop, "test", alert)
+    # Prove the in-flight result could raise an alert without Stop. The watch
+    # needs one earlier observation at the same location.
+    marks = result[1]
+    if marks[0].kind == "device":
+        assert not worker.confirmed(marks, 0)
+    prior = worker.candidates.copy()
+    assert worker.confirmed(marks, 2) == marks
+    worker.candidates = prior
+    confirmed = Mock(wraps=worker.confirmed)
+    monkeypatch.setattr(worker, "confirmed", confirmed)
     for i in range(3):
         worker.sample(i, b"x")
     assert started.wait(2)
@@ -114,6 +131,9 @@ def test_stop_discards_pending_result(monkeypatch, kind):
     worker.finish()
     worker.worker.join(2)
     assert not worker.worker.is_alive() and not worker.frames
+    assert worker.info["checks"] == 0 and worker.info["through"] is None
+    assert not worker.patches and not worker.candidates and not worker.overlays
+    confirmed.assert_not_called()
     alert.assert_not_called()
 
 

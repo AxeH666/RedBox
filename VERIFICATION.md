@@ -17,7 +17,9 @@ The first paced, threaded replay of 2,100 frames over 84 seconds produced two mo
 
 A synthetic control initially passed a single reach followed by one isolated change. The revised check requires at least two consecutive local changes in each of two separate runs. Offline tests use synthetic images and simulated model replies for below-desk evidence, ordinary controls, hidden views, paper and note labels. New model wording, live hand visibility and model recall on adjacent desks still need [paired trials](#first-prompt-tests). No staff decisions were created by the replay. The [component record](IMPLEMENTATION_PLAN.md#change-and-review-history) links the exact source and independent review.
 
-The isolated Python suite passed 37 tests in 33.15 seconds. The Chromium walkthrough passed in 59.57 seconds and released its port. All six pinned files matched and Ruff passed on the four changed Python files. The replay used the same local model files. The new exam prompt SHA-256 is `0befd0f01ee726fb95849c3d128bb3aca90248a5f8edf943cd1acf19d15b995b`. Model replies in these tests were simulated. No fresh live Qwen results are included.
+At `a48f353`, the isolated Python suite passed 37 tests in 33.15 seconds. The Chromium walkthrough passed in 59.57 seconds and released its port. All six pinned files matched and Ruff passed on the four changed Python files. The replay used the same local model files. That revision’s exam prompt SHA-256 was `0befd0f01ee726fb95849c3d128bb3aca90248a5f8edf943cd1acf19d15b995b`. Model replies in these tests were simulated. No fresh live Qwen results are included.
+
+Independent review found the original Stop test could reject both mock responses solely for their wording. The revised test first confirms each response can qualify, including a previous matching watch observation. It checks that stopping prevents confirmation, counter updates, patches and late alerts. The prompt also distinguishes ordinary pen use and permitted scribes from reaching across to write on another desk's sheet. The revised prompt SHA-256 is `bf2bbca35d7b439d896a49d90b92ed1a573c0397e3473096228235ad12e338fe`. See the [component PR](https://github.com/AxeH666/RedBox/pull/3) for repeat checks and the review of the revised head.
 
 ## Cue precision replay
 
@@ -133,6 +135,8 @@ Run the same model on ordered frames regardless of whether a local detector rais
 | Below-desk target blocked by furniture | Same rules | UNCLEAR for that cue | Untested |
 | Repeated hand signals returned by a neighbor | Signaling prohibited | FLAG for the visible gestures | Untested |
 | Counting on fingers without another cue | Signaling prohibited | NO FLAG | Untested |
+| Reaching across to write on another desk’s paper | No assistance allowed | FLAG only when the pen and the other page are visible | Untested |
+| Same action by an authorized scribe, ordinary writing at own desk or passing a pen | Approved assistance and pen sharing allowed | NO FLAG | Untested |
 | Folded chit passes between desks | Sharing notes prohibited | FLAG for a visible transfer | Untested |
 | Repeated checks of visible notes on a palm, clothing or stationery | Outside notes prohibited | FLAG if the writing is visible, otherwise UNCLEAR | Untested |
 | Two students exchange answer booklets | Sheet exchange prohibited | FLAG for the exchange | Untested |
