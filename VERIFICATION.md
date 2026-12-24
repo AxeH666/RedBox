@@ -1,5 +1,17 @@
 # Redbox verification
 
+## Offline baseline checks
+
+On 24 December 2026 the application, tests, fixtures and prompt matched [8fc6286](https://github.com/AxeH666/RedBox/commit/8fc6286ea7219e8d1ad267ec904a66691f8303e5). The repository instructions and tracking documents were being added separately. The run used Ubuntu 24.04.5 LTS, Python 3.12.3, synthetic inputs and mocked model transports. The Python and browser runs were sequential, restricted to logical CPUs 8–19. No physical camera or remote inference was used.
+
+| Check | Result |
+| --- | --- |
+| `sha256sum -c models.sha256` | 6 of 6 files matched. |
+| `taskset -c 8-19 .venv/bin/python -m pytest -q` | 21 of 21 tests passed in 45.28 seconds. |
+| `taskset -c 8-19 .venv/bin/python tests/browser.py` | Chromium flow passed in 71.39 seconds. The unfamiliar-category replay stayed connected and called the notification function once. The isolated server shut down and released its test port. |
+
+An earlier pre-import run recorded 20 passes and one failure. In `test_recording` the upload was still playing after the 55-second wait. A CPU-restricted rerun passed all 21 tests. The earlier working tree had no recorded commit for that run. The cause remains unconfirmed. Retain the failure when evaluating performance under load. Neither the rerun nor the browser simulation establishes live timing or audible behavior.
+
 ## Live tracking and alerts, 24 December 2026
 
 On the OPPO Wi-Fi stream the browser displayed approximately 30 frames per second at 1280 × 720. The laptop processed about 20–29 motion samples per second during spot checks. Qwen accepted 33 sampled views per request on that feed. Response times varied with GPU load and output length. These are observations on one setup, not minimum rates or end-to-end delay guarantees.
