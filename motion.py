@@ -62,11 +62,27 @@ class LipCycles:
         self.last = -10.0
         self.cycles = deque(maxlen=12)
         self.recent = deque(maxlen=3)
+        self.flow = deque(maxlen=24)
+        self.opening = None
 
-    def update(self, t, gap):
+    def update(self, t, gap, change=None):
         if t <= self.last or t - self.last > 0.38:
             self.__init__()
         self.last = t
+        # Rapid movements may only partly close the mouth. Use shorter,
+        # smaller excursions only when the lip pixels also moved recently.
+        # Cap each contribution so one bad match cannot qualify a window.
+        while self.flow and t - self.flow[0][0] > 0.45:
+            self.flow.popleft()
+        if self.opening is not None and change is not None:
+            if abs(change) <= 0.18:
+                self.flow.append((t, min(abs(change), 0.03)))
+                gap = max(0.0, min(0.48, 0.75 * (self.opening + change) + 0.25 * gap))
+            else:
+                # Re-anchor on the mesh without rewarding a bad flow match.
+                self.flow.append((t, 0.0))
+        self.opening = gap
+        moving = sum(delta for _, delta in self.flow) >= 0.042
         self.recent.append((t, gap))
         # Filter isolated landmark glitches at higher camera rates.
         if len(self.recent) == 3 and t - self.recent[0][0] < 0.115:
@@ -77,7 +93,7 @@ class LipCycles:
             self.low = gap
         if self.opened is None:
             self.low = min(self.low, gap)
-            if gap - self.low < 0.045:
+            if gap - self.low < (0.03 if moving else 0.045):
                 return
             self.opened = t
             self.peak, self.high_at = gap, t
@@ -85,10 +101,15 @@ class LipCycles:
             self.peak, self.high_at = gap, t
         rise = self.peak - self.low
         duration = t - self.opened
-        if duration < 1.2 and self.peak - gap < max(0.04, rise * 0.5):
+        fall = max(0.028, rise * 0.4) if moving else max(0.04, rise * 0.5)
+        if duration < 1.2 and self.peak - gap < fall:
             return
         self.opened, self.low = None, gap
-        if not 0.05 <= duration < 1.2 or self.peak < 0.07:
+        min_time, min_peak = (0.03, 0.055) if moving else (0.05, 0.07)
+        if not min_time <= duration < 1.2 or self.peak < min_peak:
+            return
+        # Distinguish measured stillness from a crop without usable flow.
+        if self.flow and not moving:
             return
         if self.cycles and self.high_at - self.cycles[-1][0] < 0.15:
             return
@@ -96,9 +117,53 @@ class LipCycles:
         # Allow subtler articulation when there is an extra confirming cycle.
         if len(self.cycles) < 3 or t - self.cycles[0][0] < 0.45:
             return
-        if len(self.cycles) == 3 and median(c[2] for c in self.cycles) < 0.06:
+        strength = 0.05 if moving else 0.06
+        if len(self.cycles) == 3 and median(c[2] for c in self.cycles) < strength:
             return
         return self.cycles[0][0], max(self.cycles, key=lambda c: c[1])[0]
+
+
+class DownwardChecks:
+    """Keep the first of two dips in the scene window. Never raise an alert."""
+
+    def __init__(self):
+        self.rest = deque(maxlen=32)
+        self.base = None
+        self.start = None
+        self.dips = deque(maxlen=2)
+        self.returned = None
+        self.last = -10.0
+
+    def update(self, t, pitch):
+        if t <= self.last or t - self.last > 0.6:
+            self.__init__()
+        self.last = t
+        if self.base is None:
+            self.rest.append((t, pitch))
+            if len(self.rest) >= 5 and t - self.rest[0][0] >= 1.4:
+                self.base = median(v for _, v in self.rest)
+            return
+        delta = pitch - self.base
+        if delta < 14 and (not self.dips or self.dips[-1] != self.start):
+            self.start = None
+        if delta <= 7:
+            if self.returned is None:
+                self.returned = t
+            if t - self.returned >= 0.14:
+                self.start = None
+            if abs(delta) <= 7:
+                self.base = 0.95 * self.base + 0.05 * pitch
+        else:
+            self.returned = None
+        if delta >= 14:
+            if self.start is None:
+                self.start = t
+            elif t - self.start >= 0.22 and (
+                not self.dips or self.dips[-1] != self.start
+            ):
+                self.dips.append(self.start)
+        if len(self.dips) == 2 and t - self.dips[0] <= 4.7 and t - self.dips[1] <= 2:
+            return self.dips[0]
 
 
 class HeadAngle:
@@ -171,9 +236,10 @@ class Face:
     yaw: float
     lips: LipCycles = field(default_factory=LipCycles)
     angle: HeadAngle = field(default_factory=HeadAngle)
+    downward: DownwardChecks = field(default_factory=DownwardChecks)
+    context_start: float | None = None
     turn: float | None = None
     lip_points: np.ndarray | None = None
-    opening: float = 0.0
     mouth: Mark | None = None
     mouth_until: float = -1.0
 
@@ -259,10 +325,10 @@ class Motion:
                 return [], moved
             scale = min(1, 800 / max(img.shape[:2]))
             small = cv2.resize(img, None, fx=scale, fy=scale)
-            found = self.detector.faces(small)
+            found = self.detector.faces(small, with_pitch=True)
             prev = self.faces
             self.faces = []
-            for box, yaw in found:
+            for box, yaw, pitch in found:
                 box = unit_box(box, small.shape)
                 match = max(prev, key=lambda f: overlap(f.box, box), default=None)
                 if match and overlap(match.box, box) > 0.25 and t - match.seen < 0.65:
@@ -270,10 +336,12 @@ class Motion:
                     face = match
                     if abs(face.yaw - yaw) > 18:
                         face.lose_lips()
+                        face.downward = DownwardChecks()
                     face.box, face.yaw, face.seen = box, yaw, t
                 else:
                     face = Face(box, t, yaw)
                 face.turn = face.angle.update(t, yaw)
+                face.context_start = face.downward.update(t, pitch)
                 self.faces.append(face)
             self.faces.extend(f for f in prev if t - f.seen < 0.35)
         marks = []
@@ -301,7 +369,7 @@ class Motion:
                 )
             measurement = (
                 aperture(self.detector.mesh, img, face.box)
-                if abs(face.yaw) <= 55
+                if abs(face.yaw) <= 65
                 else None
             )
             if measurement is None:
@@ -312,16 +380,9 @@ class Motion:
             if t - face.lips.last > 0.38:
                 face.lose_lips()
             change = lip_motion(self.previous_lips, gray, face.lip_points)
-            if change is not None and abs(change) > 0.18:
-                face.lose_lips()
-                change = None
-            if change is not None:
-                # Trust pixel motion over a jumping landmark crop. Correct
-                # drift toward the measured aperture on every frame.
-                gap = max(0.0, min(0.48, 0.8 * (face.opening + change) + 0.2 * gap))
-            face.opening, face.lip_points = gap, points
+            face.lip_points = points
             self.visible += 1
-            cycles = face.lips.update(t, gap)
+            cycles = face.lips.update(t, gap, change)
             self.cycles = max(self.cycles, len(face.lips.cycles))
             if cycles:
                 face.mouth = Mark(

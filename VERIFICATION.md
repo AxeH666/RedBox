@@ -1,5 +1,26 @@
 # Redbox verification
 
+## Motion and desk context
+
+On 24 December 2026 the operator reported misses during the second staged Android recording. The comparison below uses silent crops of the same participant's displayed camera view at 25 fps on Ubuntu 24.04.5 and Python 3.12.3, with the six pinned local files. It includes compression and earlier overlays. No clips were sent for model review. The existing live service was separate. There were no new inference charges from these offline runs.
+
+| Development recording | Early tracker `171944f` | Previous tracker `0df5c93` | Revised tracker |
+| --- | --- | --- | --- |
+| Newer, 2,131 frames from 1.04 to 86.24 s | 6 groups including a quiet interval | 1 group | 5 groups, first marks at 22.48, 32.32, 38.16, 42.00 and 49.60 s. No marks during the quiet 58–66 s interval. |
+| Older, 3,038 frames from 1.04 to 131.96 s | 6 groups including the chin touch | 3 groups | 5 groups including both deliberate movements and three other periods of uncertain significance. No marks at the 109–113 s chin touch. |
+
+This table groups mouth marks separated by at most 1.5 seconds for this table. These counts measure tracker output. Neither the groups nor the number of frames establish how often an action occurred. Startup and the review sections were excluded, including the older open dialog between 63.75 and 73.2 s. One initial run ended after 2,000 older frames and was repeated in full. The development comparison shared detector results at identical inputs. Local checks used logical CPUs 8–19. The first revision used a 0.055 motion threshold. Tests with different blending, closure sizes, timing and motion thresholds used the same examples. The final 0.042 threshold kept the group counts on the matched samples. See [L-06](LIMITATIONS.md#l-06) for limits on interpreting these results.
+
+Starting the face scan zero to three frames later on the newer 20–68 s excerpt changed the first revision's count to 6, 6, 5 and 2 groups respectively. The previous tracker gave 2, 3, 1 and 2. Both trackers covered both deliberate movements and avoided the chin touch in all four scans on the older 87–131 s excerpt. On the weakest newer alignment, the lower threshold recovered a later movement near 49.68 s and still missed two middle periods. These overlapping runs are tuning checks on one participant.
+
+The first paced, threaded replay of 2,100 frames over 84 seconds produced two mouth queue items and a phone item. Repeating the same 84 seconds with the final motion threshold produced three mouth items at 22.48, 32.32 and 49.68 s and one phone item. The final displayed motion rate was 25 fps. The two middle periods still did not produce separate queue items. The model worker returned a fixed unclear response in both runs. Keep these results separate from measurements of a physical camera, cloud response time and notification latency.
+
+A synthetic control initially passed a single reach followed by one isolated change. The revised check requires at least two consecutive local changes in each of two separate runs. Offline tests use synthetic images and simulated model replies for below-desk evidence, ordinary controls, hidden views, paper and note labels. New model wording, live hand visibility and model recall on adjacent desks still need [paired trials](#first-prompt-tests). No staff decisions were created by the replay. The [component record](IMPLEMENTATION_PLAN.md#change-and-review-history) links the exact source and independent review.
+
+At `a48f353`, the isolated Python suite passed 37 tests in 33.15 seconds. The Chromium walkthrough passed in 59.57 seconds and released its port. All six pinned files matched and Ruff passed on the four changed Python files. The replay used the same local model files. That revision’s exam prompt SHA-256 was `0befd0f01ee726fb95849c3d128bb3aca90248a5f8edf943cd1acf19d15b995b`. Model replies in these tests were simulated. No fresh live Qwen results are included.
+
+Independent review found the original Stop test could reject both mock responses solely for their wording. The revised test first confirms each response can qualify, including a previous matching watch observation. It checks that stopping prevents confirmation, counter updates, patches and late alerts. The prompt also distinguishes ordinary pen use and permitted scribes from reaching across to write on another desk's sheet. The revised prompt SHA-256 is `bf2bbca35d7b439d896a49d90b92ed1a573c0397e3473096228235ad12e338fe`. See the [component PR](https://github.com/AxeH666/RedBox/pull/3) for repeat checks and the review of the revised head.
+
 ## Cue precision replay
 
 On 24 December 2026 a staged Android session on the original application produced both a genuine phone alert and misleading cues. The operator selected one phone alert for follow-up. The browser and the server both showed the saved decision. A hand resting at the chin coincided with a false mouth alert. A model device box landed on the face. The operator also reported missed speech-like motion. The separate detector-only Android service has been retired.
@@ -109,8 +130,13 @@ Run the same model on ordered frames regardless of whether a local detector rais
 | Repeated mouth movement with a still head followed by a visible response at the next desk | Communication prohibited | Review candidate only if the sequence is clear. No claim of speech or a specific listener | Untested |
 | Yawn or silent reading without other cues | Communication prohibited | NO FLAG | Untested |
 | Mouth obscured during a communication trial | Communication prohibited | UNCLEAR for that cue | Untested |
+| Two separate reaches handling an item visibly below the desk edge | No unauthorized aids | FLAG the visible handling and locate the hand or item | Untested |
+| Ordinary writing, hand resting in lap or retrieving one dropped item | Same rules | NO FLAG for these actions alone | Untested |
+| Below-desk target blocked by furniture | Same rules | UNCLEAR for that cue | Untested |
 | Repeated hand signals returned by a neighbor | Signaling prohibited | FLAG for the visible gestures | Untested |
 | Counting on fingers without another cue | Signaling prohibited | NO FLAG | Untested |
+| Reaching across to write on another desk’s paper | No assistance allowed | FLAG only when the pen and the other page are visible | Untested |
+| Same action by an authorized scribe, ordinary writing at own desk or passing a pen | Approved assistance and pen sharing allowed | NO FLAG | Untested |
 | Folded chit passes between desks | Sharing notes prohibited | FLAG for a visible transfer | Untested |
 | Repeated checks of visible notes on a palm, clothing or stationery | Outside notes prohibited | FLAG if the writing is visible, otherwise UNCLEAR | Untested |
 | Two students exchange answer booklets | Sheet exchange prohibited | FLAG for the exchange | Untested |
