@@ -5,6 +5,7 @@ import itertools
 import json
 import math
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -15,6 +16,7 @@ import cv2
 import numpy as np
 
 from motion import Mark, Motion, Phones, nearby, square, xywh
+from vision import overlap
 
 RULES = Path(__file__).with_name("exam_rules.txt")
 CATEGORIES = {
@@ -82,15 +84,15 @@ def supported(marks, views):
     """Don't interpret one cut or a held pose as repeated movement."""
     result = []
     for mark in marks:
-        if mark.kind == "mouth":
-            # The landmark tracker is the only source of mouth-cycle alerts.
+        if mark.kind in {"mouth", "ear"}:
+            # A model guess cannot establish lip cycles or a hidden earpiece.
             continue
         if mark.kind == "lap" and not any(
             term in mark.detail.lower()
             for term in ("twice", "again", "repeat", "multiple", "several")
         ):
             continue
-        if mark.kind in {"ear", "signal", "lap"}:
+        if mark.kind in {"signal", "lap"}:
             x, y, r, b = mark.box
             crops = [
                 v[int(y * 144) : int(b * 144) + 1, int(x * 256) : int(r * 256) + 1]
@@ -234,6 +236,7 @@ class LiveReview:
         self.overlays = {}
         self.anchors = {"face": deque(maxlen=360), "phone": deque(maxlen=100)}
         self.patches = []
+        self.candidates = []
         self.times = deque(maxlen=60)
         self.info = {
             "status": "Sampling",
@@ -262,6 +265,7 @@ class LiveReview:
             history.clear()
         self.overlays.clear()
         self.patches.clear()
+        self.candidates.clear()
         self.last_alert.clear()
         self.last_sent = None
         self.info.update(camera="Recalibrating", status="Sampling", mouths=0, cycles=0)
@@ -364,10 +368,8 @@ class LiveReview:
                     else [m.box for m in marks]
                 )
                 self.anchors[group].append((last, boxes))
-                self.overlays[group] = (last + (0.48 if face else 0.72), marks)
+                self.overlays[group] = (last + (0.32 if face else 0.40), marks)
                 for mark in marks:
-                    if not face and last - mark.since < 0.28:
-                        continue
                     history = [
                         item
                         for item in self.frames
@@ -387,7 +389,10 @@ class LiveReview:
         t = evidence[-1][0]
         self.last_alert = [row for row in self.last_alert if t - row[0] < 10]
         for i, (when, other) in enumerate(self.last_alert):
-            if mark.kind != other.kind or abs(t - when) >= 10:
+            # A new burst after a pause deserves its own review. Keep grouping
+            # continuous movement and delayed duplicate observations.
+            interval = 3 if mark.kind == "mouth" else 10
+            if mark.kind != other.kind or abs(t - when) >= interval:
                 continue
             # A phone moves vertically between a lap, a hand and the desk.
             # A delayed model result can also refer to the same earlier sighting.
@@ -399,12 +404,16 @@ class LiveReview:
                     self.last_alert[i] = (t, mark)
                 return
         self.last_alert.append((t, mark))
-        boxes = [self.anchor(mark, stamp) for stamp, _ in evidence]
+        boxes = (
+            [None] * len(evidence)
+            if mark.kind == "device" and latency is not None
+            else [self.anchor(mark, stamp) for stamp, _ in evidence]
+        )
         boxes[-1] = boxes[-1] or mark.box
         self.alert(mark, evidence, latency, count, boxes)
 
     def anchor(self, mark, stamp):
-        if mark.kind in {"look", "mouth", "ear", "peek", "lap"}:
+        if mark.kind in {"look", "mouth", "peek", "lap"}:
             history = self.anchors["face"]
         elif mark.kind == "device":
             history = self.anchors["phone"]
@@ -438,8 +447,43 @@ class LiveReview:
                 for anchors in self.anchors.values():
                     anchors.clear()
                 self.patches.clear()
+                self.candidates.clear()
                 self.overlays.clear()
             self.ready.notify_all()
+
+    def confirmed(self, marks, stamp):
+        """Check model observations before either drawing boxes or saving alerts."""
+        current, accepted = [], []
+        for mark in marks:
+            if mark.kind in {"mouth", "ear"}:
+                continue
+            if mark.kind == "device":
+                # Phone boxes come exclusively from the multi-frame local track.
+                # A delayed model reply must never resurrect a phone on a face.
+                kind = mark.detail.split()[0].upper()
+                if kind not in {"WATCH", "EARPIECE", "GLASSES", "TABLET", "CALCULATOR"}:
+                    continue
+            elif mark.kind == "signal":
+                if not re.search(
+                    r"\b(?:fingers?|thumbs?)\b", mark.detail, re.IGNORECASE
+                ):
+                    continue
+                kind = "SIGNAL"
+            else:
+                accepted.append(mark)
+                continue
+            # Repeated claims must describe the same region on two different
+            # checks. Never count two lines in one model reply as corroboration.
+            current.append((kind, mark.box, stamp))
+            if any(
+                name == kind
+                and 0 < stamp - prev <= 8
+                and overlap(box, mark.box) >= 0.25
+                for name, box, prev in self.candidates
+            ):
+                accepted.append(mark)
+        self.candidates = current
+        return accepted
 
     def pending(self):
         if len(self.frames) < 3 or self.frames[-1][0] == self.last_sent:
@@ -485,6 +529,7 @@ class LiveReview:
                         return
                     if generation == self.generation:
                         self.info["status"] = "Unavailable"
+                        self.candidates.clear()
                 if self.stop.wait(2):
                     return
                 continue
@@ -502,8 +547,10 @@ class LiveReview:
                     views=len(samples),
                 )
                 self.patches.clear()
-                for raw in marks:
-                    box = self.anchor(raw, last) or square(raw.box, img.shape)
+                for raw in self.confirmed(marks, last):
+                    box = (
+                        self.anchor(raw, last) if raw.kind != "device" else None
+                    ) or square(raw.box, img.shape)
                     mark = Mark(raw.kind, box, raw.detail, samples[0][0])
                     self.patches.append(
                         (self.latest[0] + 2.5, mark.kind, mark.box, reference)

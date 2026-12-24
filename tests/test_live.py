@@ -93,14 +93,15 @@ def test_busy_model_uses_latest_window_and_groups_repeats(monkeypatch):
     alert.assert_called_once()
 
 
-def test_stop_discards_pending_result(monkeypatch):
+@pytest.mark.parametrize("kind", ["DEVICE", "SHOW"])
+def test_stop_discards_pending_result(monkeypatch, kind):
     stop = threading.Event()
     started = threading.Event()
 
     def review(model, samples):
         started.set()
         assert stop.wait(2)
-        return parse("DEVICE|[320,240,450,530]|Phone visible.")
+        return parse(f"{kind}|[320,240,450,530]|Visible object.")
 
     monkeypatch.setattr(live, "analyze", review)
     alert = Mock()
@@ -232,3 +233,113 @@ def test_head_track_survives_multiple_detections_at_camera_scale():
         if i < 22:
             assert not marks
     assert len(tracker.faces) == 1 and marks[0].kind == "look"
+
+
+def test_lip_detection_needs_real_closures_and_expires_on_silence():
+    for gaps in (
+        [0.02] * 8 + [0.17] * 50 + [0.02] * 8,
+        [0.05, 0.061, 0.032, 0.058, 0.029] * 20,
+        [0.02, 0.021, 0.18, 0.02, 0.02, 0.02] * 6,
+    ):
+        lips = LipCycles()
+        assert not any(lips.update(i / 25, g) for i, g in enumerate(gaps))
+    lips = LipCycles()
+    subtle = [0.024, 0.03, 0.074, 0.076, 0.075, 0.032, 0.024, 0.024]
+    hits = [lips.update(i / 25, g) for i, g in enumerate(subtle * 4)]
+    assert not any(hits[:24]) and any(hits[24:])
+    assert lips.update(1.4, 0.024) is None
+    assert lips.update(5, 0.024) is None and not lips.cycles
+
+
+def test_lip_flow_rejects_whole_head_translation_and_measures_opening():
+    from motion import lip_motion
+
+    a = np.random.default_rng(9).integers(0, 256, (160, 200), np.uint8)
+    points = np.float32(
+        [
+            [90, 50],
+            [75, 50],
+            [105, 50],
+            [90, 105],
+            [75, 105],
+            [105, 105],
+            [60, 80],
+            [120, 80],
+        ]
+    )
+    common = np.roll(a, 3, axis=0)
+    assert abs(lip_motion(a, common, points)) < 0.01
+    common[80:] = np.roll(a, 7, axis=0)[80:]
+    assert lip_motion(a, common, points) == pytest.approx(4 / 60, abs=0.01)
+
+
+def test_phone_requires_a_persistent_local_track_before_an_overlay():
+    from motion import Phones
+
+    detector = Mock()
+    phones = Phones(detector)
+    img = np.zeros((360, 640, 3), np.uint8)
+    box = (300, 100, 360, 230)
+    detector.phones.return_value = [(box, 0.95)]
+    assert phones.update(1, img) == []
+    detector.phones.return_value = []
+    assert phones.update(1.2, img) == []
+    detector.phones.return_value = [(box, 0.61)]
+    for i in range(5):
+        assert phones.update(2 + i * 0.2, img) == []
+    detector.phones.return_value = [(box, 0.81)]
+    assert phones.update(3, img) == []
+    assert phones.update(3.2, img)[0].kind == "device"
+    detector.phones.return_value = [((40, 60, 100, 180), 0.93)]
+    assert not phones.update(3.4, img)
+    assert not phones.update(3.6, img)
+    assert phones.update(3.8, img)
+    assert not phones.update(5, img)
+
+
+def test_model_guesses_cannot_bypass_local_tracking():
+    stop = threading.Event()
+    worker = LiveReview(threading.RLock(), stop, "test", Mock())
+    try:
+        _, rejected = parse(
+            "EAR|[100,100,300,400]|Hand at chin.\n"
+            "DEVICE|[250,300,350,400]|Phone visible in hand.\n"
+            "SIGNAL|[500,300,600,400]|Repeated hand gestures observed."
+        )
+        for t in (3, 5, 7):
+            assert worker.confirmed(rejected, t) == []
+        _, watch = parse("DEVICE|[100,200,180,260]|WATCH illuminated screen on wrist")
+        assert not worker.confirmed(watch * 2, 8)
+        assert not worker.confirmed(watch, 8)
+        assert worker.confirmed(watch, 10) == watch
+        worker.reset_view(11)
+        assert not worker.confirmed(watch, 12)
+        assert not worker.confirmed(watch, 25)
+        _, paper = parse("SHOW|[100,200,600,700]|Sheet held toward neighbor")
+        assert worker.confirmed(paper, 26) == paper
+        assert not worker.confirmed(watch, 28)
+    finally:
+        stop.set()
+        worker.finish()
+        worker.worker.join(1)
+
+
+def test_distinct_mouth_bursts_do_not_share_a_ten_second_cooldown():
+    alert = Mock()
+    stop = threading.Event()
+    worker = LiveReview(threading.RLock(), stop, "test", alert)
+    try:
+        for t in (1, 1.3, 1.7, 5.5):
+            worker.emit(
+                live.Mark(
+                    "mouth", (0.1, 0.2, 0.3, 0.4), "Repeated lip movement", t - 1
+                ),
+                [(t - 1, b"a"), (t - 0.5, b"b"), (t, b"c")],
+                None,
+                3,
+            )
+        assert alert.call_count == 2
+    finally:
+        stop.set()
+        worker.finish()
+        worker.worker.join(1)

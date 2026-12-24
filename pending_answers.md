@@ -10,6 +10,7 @@ Check the [founder decision record](founder%20decision.md#decision-record) and t
 | PA-02 · 2026-12-24 | Founder | Use one vision model, one prompt and a human review dashboard. The AI flags visible events. Staff decide what warrants follow-up. Prefer local inference in production. |
 | PA-03 · 2026-12-24 | Founder | The staged Android demo used Qwen3.6-27B-AWQ on a Runpod A40. Approval covered live sampling for that session. It gives no standing permission to start another billable session or send student footage. |
 | PA-04 · 2026-12-24 | Founder | Adapt the existing project development rules to RedBox. [AGENTS.md](AGENTS.md) governs new work. The personal MVP scope and milestone tests remain in force. |
+| PA-09 · 2026-12-24 | Founder | Retire the older Android console and reduce false lip, ear and device cues before the demo. Keep the local trackers within the live dashboard. Touching an ear alone creates no review item. Visible electronic earpieces remain in scope. |
 
 ## Pending
 

@@ -21,3 +21,7 @@ These observations bound what the personal demo can show. Keep the original resu
 ## L-05
 
 **Recording timeout (M3).** One [earlier offline run](VERIFICATION.md#offline-baseline-checks) failed to finish the uploaded replay within the test window. Later runs passed with restricted CPU affinity. The original run did not isolate the cause. Continue synthetic rehearsal and keep the existing timeout. Reproduce with controlled load before making performance claims (FW-07).
+
+## L-06
+
+**Ambiguous motion and objects (M2–M3).** The [staged test and replay](VERIFICATION.md#cue-precision-replay) exposed both false alerts and missed movements. Relative lip motion reduces crop jitter on this example. Oblique views, blocked lips, chewing and small movements remain ambiguous. Confirming phones across frames and other device categories across model checks can miss brief events. Keep the demo supervised and use FW-08 to measure the tradeoff on fresh footage before setting accuracy expectations.

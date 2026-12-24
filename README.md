@@ -24,25 +24,25 @@ Open the [Qwen console](http://127.0.0.1:8767). If the camera is already live, t
 
 - Only use approved staged footage. Live Qwen sends up to 33 silent views per request through the private tunnel. Two chronological grids carry earlier views, followed by a larger latest view. The prompt includes elapsed times. Room labels, camera credentials, reviewer notes and local landmark coordinates stay on the laptop.
 - **Feed** measures incoming frames processed by Redbox. **Motion** measures the local face tracking loop. **Last Qwen check** counts views in the most recently completed request. Preview, lip checks and phone detection run independently. They can skip frames under load. The request time excludes sampling and previous work.
-- **Lip tracking** shows whether a mouth is visible in at least one face. Try facing the camera and silently mouthing a sentence for 4–5 seconds. Three distinct lip opening and closing cycles within 2.6 seconds can trigger a review on their own. Chewing or mouthing words may look the same. Occlusion, a profile view and low resolution can prevent detection.
+- **Lip tracking** shows whether a mouth is visible in at least one face. Try facing the camera and silently mouthing a sentence for 4–5 seconds. The counter shows completed cycles in the last three seconds. Three clear cycles or four smaller ones can prompt review. The tracker compares the distance between the lips with their relative motion when it can follow the pixels. Strong side views, lost landmarks and sudden turns can reset tracking. Chewing or mouthing words may look the same. Occlusion, a profile view and low resolution can prevent detection.
 - Start in a normal writing position. The tracker learns each visible head's resting angle and resets after detected camera motion. A sustained change or two distinct turns within eight seconds can trigger review. The app uses short-lived spatial tracks without names or face recognition.
-- Qwen can report up to three observations in one response. The local tracker also reports visible phones, repeated lip movements and head turns. [Exam rules](exam_rules.txt) apply to Qwen. Local thresholds are in [motion.py](motion.py). A red square indicates an approximate location. An earlier box is shown only where a related position was available. Overlays can be hidden with the scan icon.
+- Qwen can report up to three observations per check. The local tracker handles phone boxes, repeated lip movements and head turns. A phone needs three consistent observations over at least 0.3 seconds, including two strong detections. A model-only phone guess or touching an ear cannot trigger an alert. Named non-phone devices and finger signals require matching locations on two successive model checks. Brief events can be missed. [Exam rules](exam_rules.txt) apply to Qwen. Local thresholds are in [motion.py](motion.py). A red square indicates an approximate location. An earlier box is shown only where a related position was available. Overlays can be hidden with the scan icon.
 - Repeats close together in time and position are grouped. Each alert retains three evidence frames. Sound starts off and is limited to one chime per five seconds. A human chooses **Dismiss** or **Mark for follow-up**. A quiet queue cannot establish that nothing happened.
 - **Unavailable** indicates a failed request or unusable response. Video can continue while model checks retry. **Unclear view** indicates that the model could not assess the scene. Neither result creates an alert.
-- Press **Stop** to end sampling. A request already sent may finish remotely and its result is discarded. Closing the tab leaves the server running. Stop any independent local camera console separately. Stop the Pod in Runpod to end GPU billing.
+- Press **Stop** to end sampling. A request already sent may finish remotely and its result is discarded. Closing the tab leaves the server running. Stop the Pod in Runpod to end GPU billing.
 
-The local baseline is available separately via the [USB phone setup](#phone-over-usb) and [two-console instructions](#compare-two-live-views). Local detectors do not gate the live Qwen checks.
+Use one console for the live demo. The model sees the full scene even when no local cue fires. The offline detector baseline remains available for comparison.
 
 ## Run on this PC
 
-Open [Redbox](http://127.0.0.1:8765). The initial demo runs as a transient user service. It has no boot-time startup. To stop that instance use `systemctl --user stop redbox-demo`. After logout, reboot or stopping, launch from a terminal with the following commands.
+For a running session use the [live dashboard](http://127.0.0.1:8767). For a fresh GPU session follow the [Runpod instructions](#runpod-a40-with-qwen36-27b). For an offline test only, start the local baseline in a terminal.
 
 ```bash
 cd ~/redbox
 ./run.sh
 ```
 
-Leave the terminal running and open the same link. Ctrl+C stops a foreground launch. The prepared virtual environment and bundled weights work offline. On a fresh Linux x86-64 machine use Python 3.12 with venv support. First launch needs access to PyPI to install pinned binary wheels. The launcher verifies the bundled model digests. Set `PORT` for a different local port. Use one worker and one operator per instance.
+Leave the terminal running and open the [offline dashboard](http://127.0.0.1:8765). Ctrl+C stops a foreground launch. The prepared virtual environment and bundled weights work offline. On a fresh Linux x86-64 machine use Python 3.12 with venv support. First launch needs access to PyPI to install pinned binary wheels. The launcher verifies the bundled model digests. Set `PORT` for a different local port. Use one worker and one operator per instance.
 
 ## Solo webcam demo
 
@@ -58,10 +58,8 @@ Leave the terminal running and open the same link. Ctrl+C stops a foreground lau
 On this laptop the installed phone app is **IP Webcam**. Its standard **Primary camera** mode delivered 1280 × 720 video. Camera2 timed out. Audio and cloud streaming are off.
 
 1. Connect the configured phone by USB and authorize USB debugging for this laptop. In IP Webcam tap **Start server** and wait for the camera preview.
-2. In a laptop terminal run `redbox-phone` (or `~/.local/bin/redbox-phone`). Open [the phone console](http://127.0.0.1:8766). Use [the other console](http://127.0.0.1:8765) for the webcam.
-3. Press **Stop** in Redbox and **Stop → Yes** on the phone when finished. IP Webcam may also listen on the local network while running. Keep authentication enabled, use a trusted network and switch USB debugging off when no longer needed.
-
-The launcher and camera credentials are local to this laptop. The launcher restores the USB forwarding from laptop loopback port 18080 to phone port 8080 after reconnecting. The user service reads the private file `~/.config/redbox/phone.env`. Do not share this file. This connection test did not validate the proposed single-model workflow.
+2. On this laptop, forward the phone port with `~/.local/share/redbox/platform-tools/adb forward tcp:18080 tcp:8080`. In the same dashboard choose **Connect source → Android or CCTV** and enter the authenticated RTSP address using the forwarded host and port in the masked field. Keep the address private.
+3. Press **Stop** in Redbox and **Stop → Yes** on the phone when finished. Remove your forward with `~/.local/share/redbox/platform-tools/adb forward --remove tcp:18080`. Keep authentication enabled and switch USB debugging off when no longer needed.
 
 ## Old Android as a fixed camera
 
@@ -74,12 +72,9 @@ The launcher and camera credentials are local to this laptop. The launcher resto
 
 ## Compare two live views
 
-The [one-page product brief](output/pdf/Redbox-Product-Brief.pdf) summarizes the proposed MVP. See [M1](PLAN.md#m1-capture-the-same-actions-from-two-angles) for the staged tests. Use two independent processes for this rehearsal. A second tab on the same port shares the first camera and changing its source would replace that feed.
+Use one dashboard and test each camera in turn for [M1](PLAN.md#m1-capture-the-same-actions-from-two-angles). Start with the Android, note the action times and visible details, then stop that source and select **Local webcam**. Repeat the same actions under the same rules. Distinguish separate rehearsals from synchronized capture. Include ordinary behavior and missed events.
 
-1. Use the [first console](http://127.0.0.1:8765) for **Local webcam**. For an independent [second console](http://127.0.0.1:8766) run `PORT=8766 ./run.sh` in another terminal if it is not already running. The temporary second user service is named `redbox-android`. To restart that service in a terminal with a verified camera certificate, stop it using `systemctl --user stop redbox-android` and then run `REDBOX_CAMERA_CA=/path/to/camera.pem PORT=8766 ./run.sh`.
-2. Skip source selection if the USB launcher already connected. For a manual setup, use **Connect source → Android or CCTV** on the second console. Keep cloud review off. Give each view a different room label. Confirm that both views say **Live** and show movement. Each console starts with its own synthetic example. Use **Settings → Stop and clear data** before a fresh run only if you are finished with that console’s previous evidence.
-3. Run the same staged actions in front of both views. Mark the start and end of each trial independently of the alerts. A helper can time the actions. Record what was visible from each angle, including events that triggered no alert. Compare each review queue manually. Event times in the UI are relative to each feed's start, and the two processes do not synchronize frames or merge events.
-4. Export the JSON logs separately if needed. They include prior sessions and notes, so filter by session and omit names or private notes before sharing. Stop both sources and the Android server when done. Closing the tabs alone leaves capture running. To end the temporary second service, use `systemctl --user stop redbox-android`.
+Keep exports private. They can contain notes from earlier sessions. Stop the active source and the phone server when finished.
 
 ## Give the local detector demo
 

@@ -1,5 +1,20 @@
 # Redbox verification
 
+## Cue precision replay
+
+On 24 December 2026 a staged Android session on the original application produced both a genuine phone alert and misleading cues. The operator selected one phone alert for follow-up. The browser and the server both showed the saved decision. A hand resting at the chin coincided with a false mouth alert. A model device box landed on the face. The operator also reported missed speech-like motion. The separate detector-only Android service has been retired.
+
+Compared with `171944f` on Ubuntu 24.04.5 and Python 3.12.3, the revised local tracker uses relative motion of upper and lower lip pixels alongside landmarks. Early experiments still triggered on the chin touch. A stricter crop consistency check suppressed the deliberate movement as well, so it was discarded. The final comparison used the same displayed camera region from 3,038 frames of a private 25 fps screen recording. It excluded startup, the open review dialog and the closing review section. Screen overlays and compression remain in the input. Consecutive marks less than 1.5 seconds apart were grouped for this diagnostic only.
+
+| Check | Result on this sample |
+| --- | --- |
+| Mouth movement | Six groups of marks before and three after. The revised tracker responded within both deliberate mouth-movement sequences and stayed quiet in the chin-touch sequence. One additional group appeared earlier. No independent labels or precision estimate. |
+| Phone tracking | The revised confirmation logic retained the upright phone using 506 recorded detector samples spaced 240 ms apart. The sample is too small to estimate the miss rate. |
+| Model output | Offline tests rejected unsupported phone, ear and hand-signal suggestions and required consecutive localized observations for other named devices. No new cloud requests were made by these tests. |
+| Regression checks | 27 tests passed in 45.46 seconds and the Chromium flow passed in 71.64 seconds with logical CPUs 8–19. All six model checksums passed. |
+
+The [component record](IMPLEMENTATION_PLAN.md) points to the source and review. Treat this as a regression check on development footage. See [L-06](LIMITATIONS.md#l-06) for remaining risks. No private recording, raw camera evidence or notes belong in this repository.
+
 ## Offline baseline checks
 
 On 24 December 2026 the application, tests, fixtures and prompt matched [8fc6286](https://github.com/AxeH666/RedBox/commit/8fc6286ea7219e8d1ad267ec904a66691f8303e5). The repository instructions and tracking documents were being added separately. The run used Ubuntu 24.04.5 LTS, Python 3.12.3, synthetic inputs and mocked model transports. The Python and browser runs were sequential, restricted to logical CPUs 8–19. No physical camera or remote inference was used.

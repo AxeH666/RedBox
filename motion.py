@@ -50,39 +50,53 @@ class Mark:
 
 
 class LipCycles:
-    """Count separate opening/closing cycles, independent of face size and roll."""
+    """Count completed movements, never consecutive frames of one opening."""
 
     def __init__(self):
-        self.low = 1.0
+        self.low = None
         self.peak = 0.0
         self.high_at = 0.0
+        self.opened = None
         self.last = -10.0
         self.cycles = deque(maxlen=12)
         self.recent = deque(maxlen=3)
 
     def update(self, t, gap):
-        if t - self.last > 0.38:
+        if t <= self.last or t - self.last > 0.38:
             self.__init__()
         self.last = t
         self.recent.append((t, gap))
         # Filter isolated landmark glitches at higher camera rates.
         if len(self.recent) == 3 and t - self.recent[0][0] < 0.115:
             gap = median(g for _, g in self.recent)
-        while self.cycles and t - self.cycles[0][0] > 2.6:
+        while self.cycles and t - self.cycles[0][0] > 3.0:
             self.cycles.popleft()
-        self.low = min(self.low, gap)
+        if self.low is None:
+            self.low = gap
+        if self.opened is None:
+            self.low = min(self.low, gap)
+            if gap - self.low < 0.045:
+                return
+            self.opened = t
+            self.peak, self.high_at = gap, t
         if gap > self.peak:
             self.peak, self.high_at = gap, t
-        if self.peak - gap >= 0.035:
-            if (
-                self.peak >= 0.060
-                and self.peak - self.low >= 0.042
-                and (not self.cycles or self.high_at - self.cycles[-1][0] >= 0.15)
-            ):
-                self.cycles.append((self.high_at, self.peak))
-            self.low = self.peak = gap
-        if len(self.cycles) >= 3 and self.cycles[-1][0] - self.cycles[0][0] >= 0.42:
-            return self.cycles[0][0], max(self.cycles, key=lambda item: item[1])[0]
+        rise = self.peak - self.low
+        duration = t - self.opened
+        if duration < 1.2 and self.peak - gap < max(0.04, rise * 0.5):
+            return
+        self.opened, self.low = None, gap
+        if not 0.05 <= duration < 1.2 or self.peak < 0.07:
+            return
+        if self.cycles and self.high_at - self.cycles[-1][0] < 0.15:
+            return
+        self.cycles.append((self.high_at, self.peak, rise))
+        # Allow subtler articulation when there is an extra confirming cycle.
+        if len(self.cycles) < 3 or t - self.cycles[0][0] < 0.45:
+            return
+        if len(self.cycles) == 3 and median(c[2] for c in self.cycles) < 0.06:
+            return
+        return self.cycles[0][0], max(self.cycles, key=lambda c: c[1])[0]
 
 
 class HeadAngle:
@@ -156,6 +170,15 @@ class Face:
     lips: LipCycles = field(default_factory=LipCycles)
     angle: HeadAngle = field(default_factory=HeadAngle)
     turn: float | None = None
+    lip_points: np.ndarray | None = None
+    opening: float = 0.0
+    mouth: Mark | None = None
+    mouth_until: float = -1.0
+
+    def lose_lips(self):
+        self.lips = LipCycles()
+        self.lip_points = None
+        self.mouth = None
 
 
 def aperture(model, img, box):
@@ -169,13 +192,44 @@ def aperture(model, img, box):
     pred = model(resized[None, :, :, ::-1].astype(np.float32) / 255.0)
     if pred[1].item() < 0.5:
         return None
-    marks = pred[0].reshape(-1, 3)[:, :2]
-    width = np.linalg.norm(marks[61] - marks[291])
+    marks = pred[0].reshape(-1, 3)
+    corners = marks[291] - marks[61]
+    width = np.linalg.norm(corners[:2])
     if width < 16:
         return None
-    # Three inner lip pairs are less sensitive to one unstable landmark.
-    gap = np.linalg.norm(marks[[82, 13, 312]] - marks[[87, 14, 317]], axis=1)
-    return float(np.median(gap) / width)
+    # Measure across the lips, excluding sideways landmark drift. A profile
+    # shortens the projected mouth width and otherwise amplifies small errors.
+    vertical = np.array([-corners[1], corners[0]]) / width
+    pairs = marks[[87, 14, 317], :2] - marks[[82, 13, 312], :2]
+    gap = np.median(np.abs(pairs @ vertical))
+    # Carry just the upper and lower lip pixels and the two corners into the
+    # next frame. The mesh itself lives in a moving 192 x 192 crop.
+    points = marks[[0, 37, 267, 17, 84, 314, 61, 291], :2].copy()
+    points *= (crop.shape[1] / 192, crop.shape[0] / 192)
+    points += (int(a * w), int(c * h))
+    return float(gap / max(width, 0.85 * np.linalg.norm(corners))), points
+
+
+def lip_motion(previous, gray, points):
+    """Measure relative movement of both lips in camera coordinates."""
+    if previous is None or points is None or previous.shape != gray.shape:
+        return None
+    dx, dy = points[-1] - points[-2]
+    width = np.hypot(dx, dy)
+    if width < 19:
+        return None
+    tracked, ok, errors = cv2.calcOpticalFlowPyrLK(
+        previous, gray, points[:6], None, winSize=(17, 17), maxLevel=2
+    )
+    valid = (ok.ravel() == 1) & (errors.ravel() < 19)
+    if valid[:3].sum() < 2 or valid[3:].sum() < 2:
+        return None
+    # Subtraction cancels translation of the entire head. Projection onto
+    # the perpendicular rejects sideways motion and accounts for head roll.
+    delta = (tracked - points[:6]) @ np.array([-dy, dx]) / width**2
+    upper = np.median(delta[:3][valid[:3]])
+    lower = np.median(delta[3:][valid[3:]])
+    return float(lower - upper)
 
 
 class Motion:
@@ -186,6 +240,7 @@ class Motion:
         self.cycles = 0
         self.scan = -1.0
         self.previous = None
+        self.previous_lips = None
         self.settle_until = -1.0
 
     def update(self, t, img):
@@ -211,6 +266,8 @@ class Motion:
                 if match and overlap(match.box, box) > 0.25 and t - match.seen < 0.65:
                     prev.remove(match)
                     face = match
+                    if abs(face.yaw - yaw) > 18:
+                        face.lose_lips()
                     face.box, face.yaw, face.seen = box, yaw, t
                 else:
                     face = Face(box, t, yaw)
@@ -220,8 +277,15 @@ class Motion:
         marks = []
         self.visible = 0
         self.cycles = 0
+        if not self.faces:
+            self.previous_lips = None
+            return marks, moved
+        h, w = img.shape[:2]
+        size = (min(w, 800), round(min(w, 800) * h / w))
+        gray = cv2.cvtColor(cv2.resize(img, size), cv2.COLOR_BGR2GRAY)
         for face in self.faces:
             if t - face.seen > 0.25:
+                face.lose_lips()
                 continue
             box = square(face.box, img.shape, 1.06)
             if face.turn is not None:
@@ -233,21 +297,41 @@ class Motion:
                         face.turn,
                     )
                 )
-            gap = aperture(self.detector.mesh, img, face.box)
-            if gap is None:
+            measurement = (
+                aperture(self.detector.mesh, img, face.box)
+                if abs(face.yaw) <= 55
+                else None
+            )
+            if measurement is None:
+                face.lose_lips()
                 continue
+            gap, points = measurement
+            points *= (size[0] / w, size[1] / h)
+            if t - face.lips.last > 0.38:
+                face.lose_lips()
+            change = lip_motion(self.previous_lips, gray, face.lip_points)
+            if change is not None and abs(change) > 0.18:
+                face.lose_lips()
+                change = None
+            if change is not None:
+                # Trust pixel motion over a jumping landmark crop. Correct
+                # drift toward the measured aperture on every frame.
+                gap = max(0.0, min(0.48, 0.8 * (face.opening + change) + 0.2 * gap))
+            face.opening, face.lip_points = gap, points
             self.visible += 1
             cycles = face.lips.update(t, gap)
             self.cycles = max(self.cycles, len(face.lips.cycles))
             if cycles:
-                marks.append(
-                    Mark(
-                        "mouth",
-                        box,
-                        "Repeated lip opening and closing. Silent video cannot distinguish speech from mouthing or chewing.",
-                        *cycles,
-                    )
+                face.mouth = Mark(
+                    "mouth",
+                    box,
+                    "Repeated lip opening and closing. Silent video cannot distinguish speech from mouthing or chewing.",
+                    *cycles,
                 )
+                face.mouth_until = t + 0.48
+            if face.mouth and t <= face.mouth_until:
+                marks.append(face.mouth)
+        self.previous_lips = gray
         return marks, moved
 
 
@@ -259,24 +343,38 @@ class Phones:
     def update(self, t, img):
         scale = min(1, 800 / max(img.shape[:2]))
         small = cv2.resize(img, None, fx=scale, fy=scale)
-        found = []
+        found, marks = [], []
+        previous = self.previous.copy()
         for raw, score in self.detector.phones(small):
-            if score < 0.70:
+            if score < 0.60:
                 continue
             box = square(unit_box(raw, small.shape), img.shape)
-            same = [
-                start
-                for old, last, start in self.previous
-                if t - last < 0.8 and nearby(box, old)
-            ]
-            found.append((box, t, min(same, default=t)))
+            match = max(previous, key=lambda row: overlap(box, row[0]), default=None)
+            history = deque()
+            if (
+                match
+                and overlap(box, match[0]) >= 0.2
+                and 0 < t - match[1][-1][0] < 0.75
+            ):
+                previous.remove(match)
+                history = match[1]
+            history.append((t, score))
+            while t - history[0][0] > 1.5:
+                history.popleft()
+            found.append((box, history))
+            # Apply the same confirmation before drawing a box or saving evidence.
+            if (
+                len(history) >= 3
+                and t - history[0][0] >= 0.30
+                and sum(conf >= 0.70 for _, conf in history) >= 2
+            ):
+                marks.append(
+                    Mark(
+                        "device",
+                        box,
+                        "Phone-shaped object visible in multiple frames. Check for a permitted calculator or other aid.",
+                        history[0][0],
+                    )
+                )
         self.previous = found
-        return [
-            Mark(
-                "device",
-                box,
-                "Phone-shaped object visible in consecutive frames. Check for a permitted calculator or other aid.",
-                start,
-            )
-            for box, _, start in found
-        ]
+        return marks
